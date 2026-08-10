@@ -1,0 +1,151 @@
+import os
+import uuid
+
+import psycopg
+from fastapi import FastAPI, HTTPException, WebSocket
+from pydantic import BaseModel
+
+from .control_plane_client import TERMINAL_TASK_STATES, SessionHalted, ensure_not_halted, pause_thread
+from .graph import build_graph
+from .tracing import setup_tracing
+
+app = FastAPI(title="custodian-backend", version="1.0.0")
+setup_tracing(app)
+_graph = None
+
+
+def get_graph():
+    global _graph
+    if _graph is None:
+        _graph = build_graph()
+    return _graph
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+class StartRunRequest(BaseModel):
+    invoice_id: str
+    ocr_text: str
+    source: str = "manual"
+    vendor_first_seen: bool = False
+    vendor_payment_count: int = 0
+
+
+@app.post("/runs")
+def start_run(req: StartRunRequest):
+    thread_id = req.invoice_id
+    try:
+        ensure_not_halted(thread_id)
+    except SessionHalted as e:
+        raise HTTPException(status_code=423, detail=str(e))
+
+    graph = get_graph()
+    initial_state = {
+        "invoice_id": req.invoice_id,
+        "ocr_text": req.ocr_text,
+        "source": req.source,
+        "vendor_first_seen": req.vendor_first_seen,
+        "vendor_payment_count": req.vendor_payment_count,
+        "audit_trail": [],
+        "task_state": "submitted",
+    }
+    config = {"configurable": {"thread_id": thread_id}}
+    result = graph.invoke(initial_state, config=config)
+    _pause_if_terminal(thread_id, result)
+    return {"thread_id": thread_id, "state": result}
+
+
+def _pause_if_terminal(thread_id: str, result: dict):
+    """A finished run never heartbeats again - without this the watchdog
+    eventually treats "done" as "agent went silent" and halts it."""
+    if result.get("task_state") in TERMINAL_TASK_STATES:
+        pause_thread(thread_id, reason=f"run reached terminal state {result.get('task_state')!r}")
+
+
+@app.get("/runs/{thread_id}")
+def get_run(thread_id: str):
+    graph = get_graph()
+    config = {"configurable": {"thread_id": thread_id}}
+    snapshot = graph.get_state(config)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="no such run")
+    return {"thread_id": thread_id, "values": snapshot.values, "next": snapshot.next}
+
+
+@app.get("/runs")
+def list_runs(limit: int = 50):
+    """Thread listing straight from the checkpointer's own Postgres table
+    (LangGraph has no generic list-threads call); each thread's state is
+    read back through the same get_state() path /runs/{id} uses."""
+    db_uri = (
+        f"postgresql://custodian_backend:{os.environ['PGPASS_CUSTODIAN_BACKEND']}"
+        f"@{os.environ.get('POSTGRES_HOST', 'postgres')}:{os.environ.get('POSTGRES_PORT', '5432')}/custodian_backend"
+    )
+    with psycopg.connect(db_uri) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT thread_id, max(checkpoint_id) FROM checkpoints GROUP BY thread_id "
+            "ORDER BY max(checkpoint_id) DESC LIMIT %s",
+            (limit,),
+        )
+        thread_ids = [row[0] for row in cur.fetchall()]
+
+    graph = get_graph()
+    runs = []
+    for thread_id in thread_ids:
+        snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
+        if snapshot is None:
+            continue
+        runs.append({
+            "thread_id": thread_id,
+            "task_state": snapshot.values.get("task_state"),
+            "invoice_id": snapshot.values.get("invoice_id"),
+            "extraction": snapshot.values.get("extraction"),
+            "requires_human": snapshot.values.get("requires_human", False),
+            "next": list(snapshot.next),
+        })
+    return {"runs": runs}
+
+
+class ResumeRequest(BaseModel):
+    decision: str  # "approve" or "reject"
+    approver: str
+
+
+@app.post("/runs/{thread_id}/resume")
+def resume_run(thread_id: str, req: ResumeRequest):
+    try:
+        ensure_not_halted(thread_id)
+    except SessionHalted as e:
+        raise HTTPException(status_code=423, detail=str(e))
+
+    from langgraph.types import Command
+    graph = get_graph()
+    config = {"configurable": {"thread_id": thread_id}}
+    result = graph.invoke(Command(resume=req.decision), config=config)
+    _pause_if_terminal(thread_id, result)
+    return {"thread_id": thread_id, "state": result}
+
+
+@app.websocket("/runs/{thread_id}/stream")
+async def stream_run(websocket: WebSocket, thread_id: str):
+    """Live, step-by-step view of a run in progress."""
+    await websocket.accept()
+    graph = get_graph()
+    config = {"configurable": {"thread_id": thread_id}}
+    try:
+        snapshot = graph.get_state(config)
+        if snapshot is not None:
+            await websocket.send_json({"values": _jsonable(snapshot.values), "next": list(snapshot.next)})
+    finally:
+        await websocket.close()
+
+
+def _jsonable(obj):
+    if isinstance(obj, dict):
+        return {k: _jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_jsonable(v) for v in obj]
+    return obj
