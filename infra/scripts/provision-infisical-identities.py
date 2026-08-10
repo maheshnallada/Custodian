@@ -104,6 +104,25 @@ def main():
             json.dump(created, f, indent=2)
         print(f"wrote {len(created)} new identity credentials to {out_path} (gitignored)")
 
+    # custodian-payment-execution is the one identity actually consumed by
+    # name at runtime (custodian-backend/app/ledger_client.py) - print its
+    # real values as ready-to-paste .env lines instead of leaving them
+    # buried in the JSON dump above.
+    payment_exec = next((c for c in created if c["service"] == "custodian-payment-execution"), None)
+    if payment_exec is None:
+        m = next((m for m in memberships.get("identityMemberships", [])
+                   if m["identity"]["name"] == "custodian-payment-execution"), None)
+        if m is not None:
+            print("custodian-payment-execution identity already existed - its clientSecret was only "
+                  "shown once, at creation time. If .env's PAYMENT_EXECUTION_CLIENT_ID/SECRET are "
+                  "missing or stale, delete this identity in Infisical and re-run this script.")
+    print()
+    print("Add these to .env:")
+    print(f"INFISICAL_PROJECT_ID={project_id}")
+    if payment_exec is not None:
+        print(f"PAYMENT_EXECUTION_CLIENT_ID={payment_exec['clientId']}")
+        print(f"PAYMENT_EXECUTION_CLIENT_SECRET={payment_exec['clientSecret']}")
+
     secrets_to_set = {}
     if env["OPENAI_API_KEY"] != "sk-replace-me":
         secrets_to_set["OPENAI_API_KEY"] = env["OPENAI_API_KEY"]
@@ -120,6 +139,10 @@ def main():
         "PGPASS_CONTEXTFORGE": env["PGPASS_CONTEXTFORGE"],
         "PGPASS_CUSTODIAN_LEDGER": env["PGPASS_CUSTODIAN_LEDGER"],
         "PGPASS_CUSTODIAN_BACKEND": env["PGPASS_CUSTODIAN_BACKEND"],
+        # The one secret custodian-backend/app/ledger_client.py actually
+        # fetches from Infisical at runtime (Payment-Execution's Universal
+        # Auth identity reads this fresh before every ledger call).
+        "LEDGER_API_KEY": env["LEDGER_API_KEY"],
     })
     for key, value in secrets_to_set.items():
         try:

@@ -103,6 +103,20 @@ def main():
         print(f"{alias}: key created, budget=${cfg['max_budget']}/24h, "
               f"models={cfg['models']}, stored in Infisical as {secret_name}")
 
+    if created:
+        # custodian-backend's own docker-compose.app.yml reads these as
+        # ${LITELLM_KEY_AGENT_*} from .env directly (not from Infisical at
+        # runtime) - Infisical alone isn't enough to actually run the stack.
+        print()
+        print("Add these to .env:")
+        for alias, key in created.items():
+            print(f"LITELLM_KEY_{alias.upper().replace('-', '_')}={key}")
+    elif not created:
+        print()
+        print("No new keys created (all aliases already existed) - if .env's "
+              "LITELLM_KEY_AGENT_* values are stale (e.g. after a fresh LiteLLM "
+              "instance), delete the existing keys in LiteLLM and re-run this script.")
+
     return created
 
 

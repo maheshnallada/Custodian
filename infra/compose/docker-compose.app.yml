@@ -273,6 +273,13 @@ services:
           memory: 512M
 
 volumes:
+  # Declared the same (plain, non-external) way in docker-compose.data.yml,
+  # which is what actually creates and fills it - `external: true` here
+  # would require it to pre-exist, which breaks the very first data-loader
+  # run when both files are combined (as infra/scripts/compose.sh always
+  # does): Compose merges the two declarations and the external:true one
+  # wins, regardless of file order. Declaring it identically in both lets
+  # Compose treat it as the same shared volume either way, no ordering
+  # dependency.
   invoice-images:
-    external: true
     name: custodian_invoice-images

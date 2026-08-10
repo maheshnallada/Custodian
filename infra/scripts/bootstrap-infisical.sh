@@ -24,7 +24,25 @@ DOMAIN="http://localhost:8443"
 PROJECT_NAME="custodian"
 STATE_FILE=".infisical-bootstrap.json"
 
+if [ -f "$STATE_FILE" ]; then
+  # This file is local, not a Docker volume - it survives a `docker compose
+  # down -v` that wipes Infisical's own Postgres data, leaving a token that
+  # looks present but no longer resolves to a real session. Verify it's
+  # valid JSON and actually still works before trusting it.
+  CACHED_TOKEN=$(python3 -c "import json;print(json.load(open('$STATE_FILE'))['identity']['credentials']['token'])" 2>/dev/null) || CACHED_TOKEN=""
+  CHECK_CODE="000"
+  [ -n "$CACHED_TOKEN" ] && CHECK_CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $CACHED_TOKEN" "$DOMAIN/api/v1/projects")
+  if [ "$CHECK_CODE" != "200" ]; then
+    echo "$STATE_FILE exists but isn't a working token against the live instance (check: $CHECK_CODE) - re-bootstrapping."
+    rm -f "$STATE_FILE"
+  fi
+fi
+
 if [ ! -f "$STATE_FILE" ]; then
+  TMP_STATE_FILE="${STATE_FILE}.tmp"
+  # Write to a temp file first - if `infisical bootstrap` fails partway, a
+  # `> "$STATE_FILE"` redirect alone would still leave an empty/corrupt
+  # state file behind that breaks every future run's validity check too.
   echo "Bootstrapping Infisical instance admin..."
   infisical bootstrap \
     --domain="$DOMAIN" \
@@ -32,10 +50,45 @@ if [ ! -f "$STATE_FILE" ]; then
     --password="$INFISICAL_ADMIN_PASSWORD" \
     --organization="$INFISICAL_ADMIN_ORGANIZATION" \
     --ignore-if-bootstrapped \
-    > "$STATE_FILE"
-  echo "Wrote instance admin credentials to $STATE_FILE (gitignored)."
+    > "$TMP_STATE_FILE"
+
+  if [ -s "$TMP_STATE_FILE" ]; then
+    # Genuinely fresh instance: bootstrap printed real credentials. Persist
+    # the org id into .env - it's the one piece of information nothing else
+    # can rediscover later (unlike the token, `infisical login` can always
+    # mint a fresh one, but only if it already knows which org to ask for).
+    mv "$TMP_STATE_FILE" "$STATE_FILE"
+    ORG_ID_NEW=$(python3 -c "import json;print(json.load(open('$STATE_FILE'))['organization']['id'])")
+    if grep -q '^INFISICAL_ORG_ID=' .env; then
+      sed -i "s/^INFISICAL_ORG_ID=.*/INFISICAL_ORG_ID=${ORG_ID_NEW}/" .env
+    else
+      echo "INFISICAL_ORG_ID=${ORG_ID_NEW}" >> .env
+    fi
+    echo "Wrote instance admin credentials to $STATE_FILE (gitignored)."
+  else
+    # `infisical bootstrap --ignore-if-bootstrapped` prints nothing at all
+    # once the org already exists - it does not hand out a fresh token for
+    # an existing org, only `infisical login` can do that.
+    rm -f "$TMP_STATE_FILE"
+    ORG_ID="${INFISICAL_ORG_ID:-}"
+    if [ -z "$ORG_ID" ]; then
+      echo "Org already exists but INFISICAL_ORG_ID is not set in .env - cannot" >&2
+      echo "log in without it. If this is truly a fresh instance, check that" >&2
+      echo "'infisical bootstrap' above actually failed instead." >&2
+      exit 1
+    fi
+    echo "Org already bootstrapped - logging in as the existing admin user for a fresh token..."
+    LOGIN_TOKEN=$(infisical login --domain="$DOMAIN" --method=user \
+      --email="$INFISICAL_ADMIN_EMAIL" --password="$INFISICAL_ADMIN_PASSWORD" \
+      --organization-id="$ORG_ID" --plain)
+    python3 -c "
+import json
+json.dump({'identity': {'credentials': {'token': '$LOGIN_TOKEN'}}, 'organization': {'id': '$ORG_ID'}}, open('$STATE_FILE', 'w'))
+"
+    echo "Wrote a fresh admin session to $STATE_FILE (gitignored)."
+  fi
 else
-  echo "$STATE_FILE already exists, skipping instance bootstrap."
+  echo "$STATE_FILE already exists and its token is still valid, skipping instance bootstrap."
 fi
 
 ADMIN_TOKEN=$(python3 -c "import json;print(json.load(open('$STATE_FILE'))['identity']['credentials']['token'])")

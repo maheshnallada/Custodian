@@ -9,6 +9,27 @@ import sys
 
 import requests
 
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _load_dotenv():
+    # Unlike the shell scripts (which `. ./.env` before calling into
+    # Python), this one is invoked directly - it must not assume the
+    # caller's shell already exported these.
+    path = os.path.join(ROOT, ".env")
+    if not os.path.exists(path):
+        return
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k, v.strip('"'))
+
+
+_load_dotenv()
+
 OM_URL = os.environ.get("OPENMETADATA_URL", "http://localhost:8585")
 SERVICE_NAME = "custodian-postgres"
 

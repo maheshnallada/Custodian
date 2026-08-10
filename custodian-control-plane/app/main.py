@@ -75,11 +75,18 @@ def ensure_schema():
     conn.commit()
 
     # Seed the watermark from the real table so a restart doesn't replay
-    # old canary touches as new ones.
+    # old canary touches as new ones. policy_decisions is owned by
+    # policy-service, not this service, and nothing enforces it starting
+    # first - on a genuinely fresh database the table may not exist yet,
+    # which correctly means there's no history to worry about replaying.
     global _last_canary_check_id
     with conn.cursor() as cur:
-        cur.execute("SELECT COALESCE(max(id), 0) FROM policy_decisions")
-        _last_canary_check_id = cur.fetchone()[0]
+        try:
+            cur.execute("SELECT COALESCE(max(id), 0) FROM policy_decisions")
+            _last_canary_check_id = cur.fetchone()[0]
+        except psycopg2.errors.UndefinedTable:
+            conn.rollback()
+            _last_canary_check_id = 0
     conn.close()
 
     thread = threading.Thread(target=_watchdog_loop, daemon=True)
