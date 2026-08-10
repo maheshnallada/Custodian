@@ -25,7 +25,7 @@ SHA-256 hash chain backed by MinIO Object Lock.
   runtime
 - `custodian-data-loader/` — seeds real SROIE/CORD invoice data and a real
   USAspending vendor/award slice
-- `custodian-sandbox-runner/` + `custodian-sandbox-ocr/` — gVisor-sandboxed
+- `custodian-sandbox-runner/` + `custodian-sandbox-ocr/` — Landlock-sandboxed
   OCR worker
 - `policies/` — Cedar/Dogwood policy source of truth
 - `infra/` — Docker Compose files (one per governance layer), service
@@ -144,11 +144,14 @@ second restarts the agent so it picks the token up.
 sh infra/scripts/bootstrap-infisical.sh
 python3 infra/scripts/provision-infisical-identities.py
 ```
-Run these two back-to-back (the login session between them expires after a
-few minutes). Together they: create the vault's admin account, create one
-login for each service, and store your real API keys and database
-passwords in the vault. **The second command prints values you need to
-copy into `.env`** — `INFISICAL_PROJECT_ID`, `PAYMENT_EXECUTION_CLIENT_ID`,
+Together they: create the vault's admin account, create one login for each
+service, and store your real API keys and database passwords in the vault.
+`bootstrap-infisical.sh` always exchanges its one-shot bootstrap token for a
+real login session before finishing (the bootstrap token itself expires
+within seconds server-side, by design), so the login session handed to the
+second script is good for a long time — no rush between the two commands.
+**The second command prints values you need to copy into `.env`** —
+`INFISICAL_PROJECT_ID`, `PAYMENT_EXECUTION_CLIENT_ID`,
 `PAYMENT_EXECUTION_CLIENT_SECRET`. Paste them in now.
 
 ### Step 3 — Data (real invoice + vendor datasets)
@@ -214,14 +217,20 @@ the policy checker, the audit log, the kill switch, the sandbox, the web
 console, and the dashboards. Compose figures out the right start order on
 its own.
 
-```sh
-sh infra/scripts/setup-gvisor.sh
-```
-Optional, can be done any time later. Downloads an extra sandboxing tool
-(gVisor) used when the system reads scanned invoice images. It prints one
-manual step you do yourself in Docker Desktop's settings — until you do
-that, invoice-image reading fails on purpose (loudly) instead of running
-unprotected.
+**A note on the OCR sandbox:** when the system reads a scanned invoice image
+(an untrusted file from the outside world), that step runs inside
+`custodian-sandbox-ocr`, which is already locked down at the Docker level
+(no network, non-root, read-only filesystem, no Linux capabilities) *and*
+applies a second, independent, kernel-enforced wall on top via
+[Landlock](https://landlock.io) (through Microsoft's open-source
+`agt-sandbox` library) — restricting the actual OCR code to only the two
+file paths it needs, even ones Docker itself would otherwise allow. Same
+idea as a bank keeping cash in a vault *inside* an already-locked building.
+No setup needed here — Landlock is a plain Linux kernel feature the
+container applies to itself automatically, not a separate Docker runtime
+like some sandboxing tools (e.g. gVisor) require, so there's nothing to
+configure. See `docs/scenarios/11-sandbox-isolation.md` to verify it for
+real.
 
 ```sh
 python3 infra/scripts/register-mcp-tools.py
@@ -276,6 +285,20 @@ rug-pull detection) is fully implemented and verified via
 `infra/scripts/register-mcp-tools.py` and Cedar's own tool-allowlist policy
 independent of the admin UI login working.
 
+**OCR sandbox note:** `INSTRUCTIONS.md` originally specified gVisor
+(`runsc`) for this. In real testing, gVisor turned out to need a container
+runtime registered in Docker Desktop's own settings — and Docker Desktop
+has a genuine, reproducible bug where its own Nvidia-runtime injection
+logic overwrites that entire settings section on every restart, silently
+deleting any custom runtime entry (including one added via gVisor's own
+official installer, run directly inside Docker Desktop's VM). That's a
+real platform bug outside this project's control, not a misconfiguration.
+Given that, and that gVisor would've needed a manual per-machine Docker
+Desktop step every student would hit, this switched to Landlock (via
+Microsoft's open-source `agt-sandbox`) — a real kernel-enforced sandbox
+that needs no host-level setup at all. See
+`docs/scenarios/11-sandbox-isolation.md` for how to verify it's real.
+
 ## 5. First-run checklist
 
 Run these after Step 6 of the first-run sequence to confirm the stack is
@@ -307,10 +330,11 @@ genuinely working, not just "containers up":
   Infisical correctly in Step 2.
 - **`network not found` on `up`.** You skipped Step 0's
   `docker network create custodian-net`.
-- **`/ocr` returns "unknown runtime: runsc".** You haven't done
-  `setup-gvisor.sh`'s manual Docker Desktop step yet (Step 6) — this is an
-  intentional hard failure, not a bug: the sandbox refuses to fall back to
-  running unsandboxed.
+- **`/ocr` returns a Landlock/nono error.** `custodian-sandbox-ocr`
+  refuses to run OCR unsandboxed if the host kernel doesn't support
+  Landlock (needs Linux 5.13+) — an intentional hard failure, not a bug.
+  Docker Desktop's own Linux VM supports this by default; this would only
+  come up on an unusually old kernel.
 - **Container OOM-kills under Node/JVM services** (Langfuse web/worker,
   MLflow, ContextForge, OpenMetadata). These images size their own runtime
   heap off total host memory, not the container's cgroup limit — if you've
@@ -326,6 +350,6 @@ genuinely working, not just "containers up":
   `sh infra/scripts/setup-spire.sh` then `sh infra/scripts/compose.sh up -d
   --force-recreate spire-agent`.
 - **A provisioning script fails with a 401 or "session not found".** The
-  admin login session from `bootstrap-infisical.sh` expired because too
-  much time passed before running the next script. Just re-run
-  `bootstrap-infisical.sh` then immediately the script that failed.
+  admin login session from `bootstrap-infisical.sh` is gone (e.g. the org
+  was reset). Just re-run `bootstrap-infisical.sh` then the script that
+  failed — no rush between the two, see Step 2.

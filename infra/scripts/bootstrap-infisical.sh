@@ -57,14 +57,28 @@ if [ ! -f "$STATE_FILE" ]; then
     # the org id into .env - it's the one piece of information nothing else
     # can rediscover later (unlike the token, `infisical login` can always
     # mint a fresh one, but only if it already knows which org to ask for).
-    mv "$TMP_STATE_FILE" "$STATE_FILE"
-    ORG_ID_NEW=$(python3 -c "import json;print(json.load(open('$STATE_FILE'))['organization']['id'])")
+    ORG_ID_NEW=$(python3 -c "import json;print(json.load(open('$TMP_STATE_FILE'))['organization']['id'])")
     if grep -q '^INFISICAL_ORG_ID=' .env; then
       sed -i "s/^INFISICAL_ORG_ID=.*/INFISICAL_ORG_ID=${ORG_ID_NEW}/" .env
     else
       echo "INFISICAL_ORG_ID=${ORG_ID_NEW}" >> .env
     fi
-    echo "Wrote instance admin credentials to $STATE_FILE (gitignored)."
+    rm -f "$TMP_STATE_FILE"
+    # The bootstrap-issued token itself has a very short server-enforced max
+    # age (seconds, not minutes - confirmed by decoding it: no `exp` claim,
+    # yet the server rejects it as "exceeded max age" almost immediately).
+    # It's a one-shot bootstrap credential, not a session to carry between
+    # scripts. Immediately exchange it for a real login session instead of
+    # trusting it further.
+    echo "Instance bootstrapped. Logging in as the new admin for a working session token..."
+    LOGIN_TOKEN=$(infisical login --domain="$DOMAIN" --method=user \
+      --email="$INFISICAL_ADMIN_EMAIL" --password="$INFISICAL_ADMIN_PASSWORD" \
+      --organization-id="$ORG_ID_NEW" --plain)
+    python3 -c "
+import json
+json.dump({'identity': {'credentials': {'token': '$LOGIN_TOKEN'}}, 'organization': {'id': '$ORG_ID_NEW'}}, open('$STATE_FILE', 'w'))
+"
+    echo "Wrote a working admin session to $STATE_FILE (gitignored)."
   else
     # `infisical bootstrap --ignore-if-bootstrapped` prints nothing at all
     # once the org already exists - it does not hand out a fresh token for

@@ -110,6 +110,11 @@ services:
     build: ../deepeval
     container_name: custodian-deepeval-gate
     restart: "no"
+    # One-shot job (Step 4) that makes real, paid LLM calls - excluded from
+    # a bare `compose.sh up -d` (Step 6) so it isn't silently and needlessly
+    # re-run and re-billed; still starts fine via `compose.sh up
+    # deepeval-gate` since explicitly naming a service overrides its profile.
+    profiles: ["jobs"]
     environment:
       LITELLM_URL: http://litellm:4000
       LITELLM_KEY: ${LITELLM_EXTRACTION_KEY:-${LITELLM_MASTER_KEY}}

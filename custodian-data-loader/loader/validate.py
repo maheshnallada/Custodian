@@ -4,12 +4,27 @@ Real, computed pass/fail against real data - not a hardcoded check.
 """
 import great_expectations as gx
 import pandas as pd
+from great_expectations.data_context.types.base import (
+    DataContextConfig,
+    InMemoryStoreBackendDefaults,
+)
 
 from . import db
 
+# GE's anonymous usage-statistics reporting spawns a background thread on
+# each context/validator event to phone home telemetry. In a one-shot batch
+# job that thread can still be in flight when the process exits, racing the
+# interpreter's finalization and crashing with a GIL-release segfault. This
+# pipeline has no use for that telemetry, so it's disabled at context
+# construction (before any event can spawn the thread) rather than raced.
+_PROJECT_CONFIG = DataContextConfig(
+    store_backend_defaults=InMemoryStoreBackendDefaults(),
+    anonymous_usage_statistics={"enabled": False},
+)
+
 
 def validate_dataframe(df: pd.DataFrame):
-    context = gx.get_context(mode="ephemeral")
+    context = gx.get_context(mode="ephemeral", project_config=_PROJECT_CONFIG)
     datasource = context.sources.add_pandas(name="invoices")
     asset = datasource.add_dataframe_asset(name="invoice_records")
     batch_request = asset.build_batch_request(dataframe=df)

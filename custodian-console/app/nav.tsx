@@ -6,6 +6,7 @@ import { signIn, signOut, useSession } from "next-auth/react";
 
 const LINKS = [
   { href: "/", label: "Pipeline" },
+  { href: "/submit", label: "Submit Invoice" },
   { href: "/approvals", label: "Approvals" },
   { href: "/audit", label: "Audit Log" },
   { href: "/ledger", label: "Ledger & Cost" },

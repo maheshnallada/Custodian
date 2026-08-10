@@ -239,6 +239,11 @@ services:
     build: ../../custodian-data-loader
     container_name: custodian-data-loader
     restart: "no"
+    # One-shot job (Step 3), not part of the stack - excluded from a bare
+    # `compose.sh up -d` (Step 6) so it isn't silently re-run; still starts
+    # fine via `compose.sh up data-loader` since explicitly naming a service
+    # overrides its profile.
+    profiles: ["jobs"]
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432

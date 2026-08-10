@@ -1,7 +1,10 @@
-"""The only component with a bind-mounted docker.sock. Spins up a fresh,
-gVisor-sandboxed container per untrusted document parse: --rm, --network
-none, read-only root, non-root, all capabilities dropped, hard resource/
-time limits. Spawning a sandbox is itself authorized via policy-service.
+"""The only component with a bind-mounted docker.sock. Spins up a fresh
+container per untrusted document parse: --rm, --network none, read-only
+root, non-root, all capabilities dropped, hard resource/time limits.
+custodian-sandbox-ocr itself adds one more real layer inside that container
+(a kernel-enforced Landlock ruleset via agt-sandbox's NonoSandboxProvider)
+before it touches the actual image. Spawning a sandbox is itself authorized
+via policy-service.
 
 Uses named volumes rather than bind mounts for input/scratch: a bind mount
 sourced from this container's own filesystem resolves against the real
@@ -22,9 +25,6 @@ client = docker.from_env()
 POLICY_SERVICE_URL = os.environ.get("POLICY_SERVICE_URL", "http://policy-service:8000")
 SANDBOX_IMAGE = os.environ.get("SANDBOX_IMAGE", "custodian-sandbox-ocr:latest")
 INVOICE_IMAGES_VOLUME = os.environ.get("INVOICE_IMAGES_VOLUME", "custodian_invoice-images")
-# gVisor by default; fails loudly if not registered rather than silently
-# falling back to plain runc.
-SANDBOX_RUNTIME = os.environ.get("SANDBOX_RUNTIME", "runsc")
 HARD_TIMEOUT_SECONDS = 30
 
 
@@ -98,7 +98,6 @@ def run_ocr(req: OcrRequest):
             pids_limit=64,
             mem_limit="256m",
             nano_cpus=500_000_000,  # 0.5 CPU
-            runtime=SANDBOX_RUNTIME,
         )
         try:
             exit_status = container.wait(timeout=HARD_TIMEOUT_SECONDS)
@@ -114,7 +113,6 @@ def run_ocr(req: OcrRequest):
             "success": success,
             "ocr_text": ocr_text,
             "duration_seconds": round(time.time() - started_at, 3),
-            "runtime": SANDBOX_RUNTIME,
         }
     finally:
         try:
