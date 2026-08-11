@@ -1,10 +1,16 @@
 # Custodian
 
-A governed multi-agent finance operations platform: autonomous invoice
-extraction, fraud/risk scoring, approval routing, and vendor payment
-execution, wrapped in six real governance layers (Identity, Data, Model,
-Policy, Agent Runtime, Operations). See [`INSTRUCTIONS.md`](INSTRUCTIONS.md)
-for the full specification this build satisfies.
+**In one sentence:** a team of AI agents reads invoices, decides whether
+they look safe to pay, and pays the safe ones automatically — while a
+separate set of guardrails watches everything the agents do and can prove,
+after the fact, exactly what happened and why.
+
+More precisely: a governed multi-agent finance operations platform —
+autonomous invoice extraction, fraud/risk scoring, approval routing, and
+vendor payment execution, wrapped in six real governance layers (Identity,
+Data, Model, Policy, Agent Runtime, Operations). See
+[`INSTRUCTIONS.md`](INSTRUCTIONS.md) for the full specification this build
+satisfies.
 
 Nothing here is mocked. Every dataset is real (SROIE/CORD invoices,
 USAspending vendor/award data), every LLM call is a real request to OpenAI
@@ -272,38 +278,53 @@ non-local use.
 | Grafana | http://localhost:3020 | `admin` / `$GRAFANA_ADMIN_PASSWORD` |
 | Postgres | `localhost:5432` | superuser `$POSTGRES_SUPERUSER` / `$POSTGRES_SUPERUSER_PASSWORD`; every service also has its own `PGPASS_*` role |
 
-**MCP gateway note:** `INSTRUCTIONS.md` originally specified IBM ContextForge
-for this (the single point every tool call passes through, tool
-allowlisting, rug-pull/description-diff detection). In real testing, its
-`POST /auth/login` returned a generic 422 error even with a
-correctly-bootstrapped admin account — a genuine unresolved upstream bug,
-not a misconfiguration — and more importantly, no code in this project ever
-actually routed a real tool call through it even while it was deployed and
-healthy, since ContextForge's Python client SDK was never wired into the
-agent runtime. Given that, ContextForge was removed and replaced with
-Microsoft's open-source `agent-governance-toolkit`'s `mcp_trust_proxy` — a
-real, tested, in-process Python library (`custodian-backend/app/mcp_trust.py`),
-not a separate network service with its own login page to break. It's now
-a real, live third check at every actual tool call site (`sandbox-ocr`,
-`create-ledger-entry`, `flag-for-review`), alongside Cedar and the
-capability manifest, and it adds a real capability neither of those two
-had: scanning the tool call's own arguments for prompt-injection patterns,
-not just the invoice text on the way in. See
-`docs/scenarios/09-mcp-tool-poisoning-defense.md` to verify it for real.
+**MCP gateway note — what this is and why it changed:** every AI agent in
+this project can call "tools" (e.g. "write to the ledger", "run OCR on this
+image"). Before any tool call is allowed to actually happen, it must pass
+through one single checkpoint — so there's exactly one place that decides
+"yes, this agent is really allowed to do this right now." That checkpoint is
+called the MCP gateway.
 
-**OCR sandbox note:** `INSTRUCTIONS.md` originally specified gVisor
-(`runsc`) for this. In real testing, gVisor turned out to need a container
-runtime registered in Docker Desktop's own settings — and Docker Desktop
-has a genuine, reproducible bug where its own Nvidia-runtime injection
-logic overwrites that entire settings section on every restart, silently
-deleting any custom runtime entry (including one added via gVisor's own
-official installer, run directly inside Docker Desktop's VM). That's a
-real platform bug outside this project's control, not a misconfiguration.
-Given that, and that gVisor would've needed a manual per-machine Docker
-Desktop step every student would hit, this switched to Landlock (via
-Microsoft's open-source `agt-sandbox`) — a real kernel-enforced sandbox
-that needs no host-level setup at all. See
-`docs/scenarios/11-sandbox-isolation.md` for how to verify it's real.
+The original plan was to use a project called IBM ContextForge for this. It
+turned out to have two real problems: (1) its login endpoint was broken —
+even a correctly-created admin account got rejected — a genuine bug in
+ContextForge itself, not something this project misconfigured; and (2) even
+setting the bug aside, this project's code never actually sent any tool call
+through it, so it wasn't checkpointing anything even while it was running.
+
+So it was replaced with a small, real, well-tested piece of Microsoft's
+open-source `agent-governance-toolkit`, called `mcp_trust_proxy`. Unlike
+ContextForge, this isn't a separate server with its own login page — it's a
+Python library that runs inside `custodian-backend` itself
+(`custodian-backend/app/mcp_trust.py`), so there's nothing extra to
+misconfigure or that can fail to log in. It checks every real tool call
+(`sandbox-ocr`, `create-ledger-entry`, `flag-for-review`) and also does
+something the old plan didn't: it scans the tool call's own arguments for
+prompt-injection attempts, not just the invoice text going in. See
+`docs/scenarios/09-mcp-tool-poisoning-defense.md` to watch it block one for
+real.
+
+**OCR sandbox note — what this is and why it changed:** when the system
+reads an uploaded invoice image, that's untrusted input from the outside
+world, so the code that reads it (OCR) runs inside a locked-down,
+throwaway container instead of the main backend process — if something in
+the image is malicious, it's contained there.
+
+The original plan was to use a tool called gVisor to lock that container
+down further. gVisor needed a manual setup step in Docker Desktop's
+settings — and Docker Desktop has a real, reproducible bug where it wipes
+that exact settings section on every restart, deleting the gVisor setup
+each time. That's a Docker Desktop bug, not something this project got
+wrong, but it meant every student would hit it every time they restarted
+Docker.
+
+So this switched to a different real technology, Landlock, via the same
+`agent-governance-toolkit`. Landlock is a feature already built into the
+Linux kernel itself — nothing to install or configure, no Docker Desktop
+setting to lose on restart. It still does the same job: even inside the
+sandboxed container, the OCR code is only allowed to touch the two exact
+files it needs, nothing else. See `docs/scenarios/11-sandbox-isolation.md`
+to see it enforced for real.
 
 ## 5. First-run checklist
 
@@ -312,14 +333,22 @@ genuinely working, not just "containers up":
 
 1. **Keycloak realm seeded** — `curl http://localhost:8180/realms/custodian/.well-known/openid-configuration` returns 200; the three demo users can log in at the console.
 2. **OpenMetadata catalog populated** — http://localhost:8585, Explore tab shows the invoice and vendor tables with sensitivity tags.
-3. **Cedar policies applied** — `python3 infra/scripts/validate-cedar-policies.py` exits 0; `curl -X POST http://localhost:8091/authorize ...` (see `docs/scenarios/`) returns real `Allow`/`Deny` decisions.
+3. **Cedar policies applied** — `python3 infra/scripts/validate-cedar-policies.py` exits 0; `curl -X POST http://localhost:8091/authorize ...` (see [`docs/scenarios/`](docs/scenarios/README.md)) returns real `Allow`/`Deny` decisions.
 4. **LiteLLM reaches both providers** — `curl -H "Authorization: Bearer $LITELLM_MASTER_KEY" http://localhost:4000/health` shows both `custodian-reasoning` (OpenAI) and `custodian-routine`/`custodian-guardrail` (Groq) as healthy.
 5. **Data loader completed** — check row counts directly: `docker exec custodian-postgres psql -U custodian_backend -d custodian_backend -c "select count(*) from invoices"` returns a real non-zero count.
 6. **Eval gate ran for real** — MLflow's Prompt Registry (http://localhost:5500) shows at least one `PROMOTED` and one `BLOCKED` version tag under the registered prompt.
 7. **Audit chain verifies** — `curl http://localhost:8094/verify` returns `{"valid": true, ...}`.
 8. **Console reachable and authenticated** — http://localhost:3000, sign in as `controller.demo`, confirm the role badge shows `controller`.
 
-## 6. Troubleshooting
+## 6. Try the guardrails yourself
+
+Once everything is up and the checklist above passes, go to
+[`docs/scenarios/`](docs/scenarios/README.md) — 15 short, numbered, real
+scenarios (run against your own live stack, not a demo) that each show one
+governance control catching something. They're written to be followed in
+order and to explain *why* each one matters, not just which command to run.
+
+## 7. Troubleshooting
 
 - **Port already in use.** Every port above is a fixed host mapping; if you
   already run Postgres/Grafana/etc. locally, stop them or edit the `ports:`
