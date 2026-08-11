@@ -177,40 +177,6 @@ services:
           cpus: "2.0"
           memory: 1024M
 
-  contextforge:
-    image: ghcr.io/ibm/mcp-context-forge:latest
-    container_name: custodian-contextforge
-    restart: unless-stopped
-    environment:
-      HOST: 0.0.0.0
-      DATABASE_URL: postgresql+psycopg://contextforge:${PGPASS_CONTEXTFORGE}@postgres:5432/contextforge
-      JWT_SECRET_KEY: ${CONTEXTFORGE_JWT_SECRET_KEY}
-      AUTH_ENCRYPTION_SECRET: ${CONTEXTFORGE_AUTH_ENCRYPTION_SECRET}
-      MCPGATEWAY_UI_ENABLED: "true"
-      MCPGATEWAY_ADMIN_API_ENABLED: "true"
-      PLATFORM_ADMIN_EMAIL: ${CONTEXTFORGE_ADMIN_EMAIL}
-      PLATFORM_ADMIN_PASSWORD: ${CONTEXTFORGE_ADMIN_PASSWORD}
-      # Unconfigured allowlist log-spins hard enough to OOM the container.
-      UAID_ALLOW_ALL_DOMAINS: "true"
-      # Default worker count scales with CPU cores - OOMs a single-user
-      # local instance (same class of issue as MLflow's).
-      GUNICORN_WORKERS: "2"
-    ports:
-      - "127.0.0.1:4444:4444"
-    networks:
-      - custodian-net
-    healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:4444/health')"]
-      interval: 10s
-      timeout: 5s
-      retries: 15
-      start_period: 30s
-    deploy:
-      resources:
-        limits:
-          cpus: "1.5"
-          memory: 1024M
-
   sandbox-runner:
     build: ../../custodian-sandbox-runner
     container_name: custodian-sandbox-runner

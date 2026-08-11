@@ -122,7 +122,7 @@ services:
     restart: unless-stopped
     environment:
       # V8 doesn't auto-detect the container's cgroup memory limit and OOMs
-      # thrashing GC against it (same class of issue as MLflow/ContextForge's).
+      # thrashing GC against it (same class of issue as MLflow's).
       NODE_OPTIONS: "--max-old-space-size=1536"
       HOSTNAME: "0.0.0.0"
       DATABASE_URL: postgresql://langfuse:${PGPASS_LANGFUSE}@postgres:5432/langfuse

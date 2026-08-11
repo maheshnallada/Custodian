@@ -2,6 +2,7 @@ name: custodian
 
 networks:
   custodian-net:
+    external: true
     name: custodian-net
 
 volumes:
@@ -22,7 +23,6 @@ services:
       PGPASS_LITELLM: ${PGPASS_LITELLM}
       PGPASS_MLFLOW: ${PGPASS_MLFLOW}
       PGPASS_LANGFUSE: ${PGPASS_LANGFUSE}
-      PGPASS_CONTEXTFORGE: ${PGPASS_CONTEXTFORGE}
       PGPASS_CUSTODIAN_LEDGER: ${PGPASS_CUSTODIAN_LEDGER}
       PGPASS_CUSTODIAN_BACKEND: ${PGPASS_CUSTODIAN_BACKEND}
     volumes:

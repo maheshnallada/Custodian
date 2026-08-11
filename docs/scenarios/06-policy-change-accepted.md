@@ -15,6 +15,6 @@ This checks the real `policies/*.cedar` files: do they parse correctly, are any 
 ## What you'll see
 
 ```
-ACCEPTED: 4 policy file(s), schema-valid, no unconstrained rules, authorization matrix (3 cases) matches expected outcomes.
+ACCEPTED: 5 policy file(s), schema-valid, no unconstrained rules, authorization matrix (5 cases) matches expected outcomes.
 ```
 Exit code `0`.

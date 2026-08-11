@@ -1,6 +1,6 @@
-// Explicit per-agent tool allowlist through the ContextForge MCP gateway
-// (Phase 5) - default deny, no open discovery. Each permit names exactly
-// the tools that agent's role needs; nothing else.
+// Explicit per-agent tool allowlist through the MCP trust proxy
+// (custodian-backend/app/mcp_trust.py) - default deny, no open discovery.
+// Each permit names exactly the tools that agent's role needs; nothing else.
 permit (
     principal == Custodian::Agent::"extraction",
     action == Custodian::Action::"InvokeTool",

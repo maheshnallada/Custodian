@@ -49,6 +49,8 @@ def run_authorization_matrix(policy_text, schema_json):
          "attrs": {"trustTier": "write-ledger"}, "parents": []},
         {"uid": {"type": "Custodian::Agent", "id": "extraction"},
          "attrs": {"trustTier": "read-only"}, "parents": []},
+        {"uid": {"type": "Custodian::Agent", "id": "risk-scoring"},
+         "attrs": {"trustTier": "read-and-flag"}, "parents": []},
         {"uid": {"type": "Custodian::User", "id": "controller.demo"},
          "attrs": {"approvalAuthorityTier": 2}, "parents": []},
         {"uid": {"type": "Custodian::Payment", "id": "routine-1"},
@@ -67,6 +69,12 @@ def run_authorization_matrix(policy_text, schema_json):
         ("a tier-2 human MAY approve a payment above threshold",
          "Custodian::User::\"controller.demo\"", "Custodian::Action::\"ApprovePayment\"", "Custodian::Payment::\"large-1\"",
          cedarpy.Decision.Allow),
+        ("risk-scoring MAY flag a payment for review",
+         "Custodian::Agent::\"risk-scoring\"", "Custodian::Action::\"FlagForReview\"", "Custodian::Payment::\"large-1\"",
+         cedarpy.Decision.Allow),
+        ("risk-scoring may NOT update a vendor record (approval-only action)",
+         "Custodian::Agent::\"risk-scoring\"", "Custodian::Action::\"UpdateVendorRecord\"", "Custodian::Payment::\"large-1\"",
+         cedarpy.Decision.Deny),
     ]
 
     failures = []
@@ -79,7 +87,7 @@ def run_authorization_matrix(policy_text, schema_json):
         )
         if result.decision != expected:
             failures.append(f"expected {expected} but got {result.decision} for: {label}")
-    return failures
+    return failures, len(cases)
 
 
 def main():
@@ -113,7 +121,7 @@ def main():
             print(f"  {e}")
         return 1
 
-    matrix_failures = run_authorization_matrix(all_text, schema_json)
+    matrix_failures, case_count = run_authorization_matrix(all_text, schema_json)
     if matrix_failures:
         print("REJECTED: policy set does not produce the expected authorization outcomes:")
         for f in matrix_failures:
@@ -121,7 +129,7 @@ def main():
         return 1
 
     print(f"ACCEPTED: {len(files)} policy file(s), schema-valid, no unconstrained rules, "
-          f"authorization matrix ({len(['x' for _ in range(3)])} cases) matches expected outcomes.")
+          f"authorization matrix ({case_count} cases) matches expected outcomes.")
     return 0
 
 

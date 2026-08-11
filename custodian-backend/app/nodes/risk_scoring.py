@@ -1,6 +1,7 @@
 from ..capability import require_capability
 from ..control_plane_client import heartbeat
 from ..llm_clients import get_client
+from ..mcp_trust import TrustDenied, authorize_tool_call
 from ..policy_client import PolicyDenied, authorize
 from ..schemas import InvoiceRunState, RiskScore
 from ..tracing import llm_span
@@ -68,9 +69,10 @@ def run(state: InvoiceRunState) -> InvoiceRunState:
                     "vendor": state["extraction"].get("vendor") or "unknown", "approvalCount": 0,
                 }},
             )
+            authorize_tool_call("risk-scoring", "flag-for-review", tool_args={"reasons": result.reasons})
             audit.append({"step": "flag_for_review", "agent": "risk-scoring", "reason": "high risk score"})
             state["requires_human"] = True
-        except PolicyDenied as e:
+        except (PolicyDenied, TrustDenied) as e:
             audit.append({"step": "flag_for_review_denied", "reason": str(e)})
 
     state["task_state"] = "risk_scored"

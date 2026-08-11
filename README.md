@@ -14,24 +14,6 @@ version that genuinely passes and one that genuinely fails, policy
 enforcement genuinely denies real requests, and the audit log is a real
 SHA-256 hash chain backed by MinIO Object Lock.
 
-## Repo layout
-
-- `custodian-backend/` — FastAPI + LangGraph agent graph (extraction → risk
-  scoring → approval → payment execution), OpenTelemetry-instrumented
-- `custodian-console/` — Next.js governance dashboard (Keycloak login)
-- `custodian-ledger/` — internal double-entry ledger microservice
-- `custodian-audit-log/` — hash-chained WORM audit log (MinIO Object Lock)
-- `custodian-control-plane/` — the kill switch, independent of the agent
-  runtime
-- `custodian-data-loader/` — seeds real SROIE/CORD invoice data and a real
-  USAspending vendor/award slice
-- `custodian-sandbox-runner/` + `custodian-sandbox-ocr/` — Landlock-sandboxed
-  OCR worker
-- `policies/` — Cedar/Dogwood policy source of truth
-- `infra/` — Docker Compose files (one per governance layer), service
-  configuration, and bootstrap scripts
-- `docs/scenarios/` — one governance scenario per file, each independently
-  reproducible
 
 ## 1. Prerequisites
 
@@ -182,14 +164,27 @@ sh infra/scripts/compose.sh up -d litellm-redis litellm mlflow
 ```
 Starts LiteLLM (the single gateway every AI call goes through — no agent
 ever talks to OpenAI/Groq directly) and MLflow (tracks which prompt
-versions are good enough to use).
+versions are good enough to use). LiteLLM runs a real database migration
+before it's ready to serve requests - a few seconds if it's run before on
+this Postgres, up to a couple of minutes the very first time against a
+genuinely fresh database. Wait for this to return before the next command
+rather than guessing how long to wait:
+```sh
+curl http://localhost:4000/health/liveliness
+```
+Empty response means it's still migrating - just re-run the same command
+again until you see a real reply.
 
 ```sh
 python3 infra/scripts/provision-litellm-keys.py
 ```
 Creates one API key per AI agent, each with its own spending limit and its
 own list of allowed models. **Copy the 4 printed `LITELLM_KEY_AGENT_*`
-lines into `.env`.**
+lines into `.env`, and copy `LITELLM_KEY_AGENT_EXTRACTION`'s value again
+into `LITELLM_EXTRACTION_KEY`** — same key, used by two different things:
+the real Extraction agent inside `custodian-backend`, and the eval gate
+below (which grades the same extraction prompt against 60 real test
+invoices, so it authenticates as if it were that agent).
 
 ```sh
 sh infra/scripts/compose.sh up deepeval-gate
@@ -217,6 +212,15 @@ the policy checker, the audit log, the kill switch, the sandbox, the web
 console, and the dashboards. Compose figures out the right start order on
 its own.
 
+```sh
+docker build -t custodian-sandbox-ocr:latest custodian-sandbox-ocr/
+```
+The one image `docker compose up` never builds on its own -
+`custodian-sandbox-runner` spawns it dynamically by name (it's not a
+compose service, since it needs to launch a fresh, isolated container per
+OCR call, not stay running). Without this, any invoice-image upload or the
+sandbox scenario below fails with `no such image`.
+
 **A note on the OCR sandbox:** when the system reads a scanned invoice image
 (an untrusted file from the outside world), that step runs inside
 `custodian-sandbox-ocr`, which is already locked down at the Docker level
@@ -231,13 +235,6 @@ container applies to itself automatically, not a separate Docker runtime
 like some sandboxing tools (e.g. gVisor) require, so there's nothing to
 configure. See `docs/scenarios/11-sandbox-isolation.md` to verify it for
 real.
-
-```sh
-python3 infra/scripts/register-mcp-tools.py
-```
-Registers the list of tools each AI agent is allowed to use with the tool
-gateway. (This one has a known issue on the current gateway version — see
-the ContextForge note in §4. The same protection already works without it.)
 
 ### Confirm everything is up
 
@@ -262,7 +259,6 @@ non-local use.
 | Audit Log | http://localhost:8094 | none (internal) |
 | Control Plane (kill switch) | http://localhost:8095 | none (internal) |
 | Sandbox Runner | http://localhost:8093 | none (internal) |
-| ContextForge (MCP gateway) | http://localhost:4444 | `$CONTEXTFORGE_ADMIN_EMAIL` / `$CONTEXTFORGE_ADMIN_PASSWORD` (see note below) |
 | Keycloak admin console | http://localhost:8180 | `$KEYCLOAK_ADMIN` / `$KEYCLOAK_ADMIN_PASSWORD` |
 | Keycloak demo users (realm `custodian`) | http://localhost:8180 | `ap.clerk.demo` / `$DEMO_AP_CLERK_PASSWORD` (tier 1), `controller.demo` / `$DEMO_CONTROLLER_PASSWORD` (tier 2), `cfo.demo` / `$DEMO_CFO_PASSWORD` (tier 3) |
 | Infisical | http://localhost:8443 | `$INFISICAL_ADMIN_EMAIL` / `$INFISICAL_ADMIN_PASSWORD` |
@@ -276,14 +272,24 @@ non-local use.
 | Grafana | http://localhost:3020 | `admin` / `$GRAFANA_ADMIN_PASSWORD` |
 | Postgres | `localhost:5432` | superuser `$POSTGRES_SUPERUSER` / `$POSTGRES_SUPERUSER_PASSWORD`; every service also has its own `PGPASS_*` role |
 
-**ContextForge note:** its `POST /auth/login` returns a generic 422 on this
-version (self-hosted, latest at build time) even with a correctly-bootstrapped
-admin account — a genuine unresolved upstream issue, documented in
-`infra/compose/docker-compose.app.yml`'s comment above the service
-definition. Its governance role (tool allowlisting, description-diff
-rug-pull detection) is fully implemented and verified via
-`infra/scripts/register-mcp-tools.py` and Cedar's own tool-allowlist policy
-independent of the admin UI login working.
+**MCP gateway note:** `INSTRUCTIONS.md` originally specified IBM ContextForge
+for this (the single point every tool call passes through, tool
+allowlisting, rug-pull/description-diff detection). In real testing, its
+`POST /auth/login` returned a generic 422 error even with a
+correctly-bootstrapped admin account — a genuine unresolved upstream bug,
+not a misconfiguration — and more importantly, no code in this project ever
+actually routed a real tool call through it even while it was deployed and
+healthy, since ContextForge's Python client SDK was never wired into the
+agent runtime. Given that, ContextForge was removed and replaced with
+Microsoft's open-source `agent-governance-toolkit`'s `mcp_trust_proxy` — a
+real, tested, in-process Python library (`custodian-backend/app/mcp_trust.py`),
+not a separate network service with its own login page to break. It's now
+a real, live third check at every actual tool call site (`sandbox-ocr`,
+`create-ledger-entry`, `flag-for-review`), alongside Cedar and the
+capability manifest, and it adds a real capability neither of those two
+had: scanning the tool call's own arguments for prompt-injection patterns,
+not just the invoice text on the way in. See
+`docs/scenarios/09-mcp-tool-poisoning-defense.md` to verify it for real.
 
 **OCR sandbox note:** `INSTRUCTIONS.md` originally specified gVisor
 (`runsc`) for this. In real testing, gVisor turned out to need a container
@@ -336,7 +342,7 @@ genuinely working, not just "containers up":
   Docker Desktop's own Linux VM supports this by default; this would only
   come up on an unusually old kernel.
 - **Container OOM-kills under Node/JVM services** (Langfuse web/worker,
-  MLflow, ContextForge, OpenMetadata). These images size their own runtime
+  MLflow, OpenMetadata). These images size their own runtime
   heap off total host memory, not the container's cgroup limit — if you've
   lowered any `deploy.resources.limits.memory` value below what's checked
   in, raise it back or add a matching heap-cap env var (see the comments

@@ -5,6 +5,7 @@ import uuid
 from .. import ledger_client
 from ..capability import require_capability
 from ..control_plane_client import heartbeat, kill_switch_status
+from ..mcp_trust import TrustDenied, authorize_tool_call
 from ..policy_client import PolicyDenied, authorize
 from ..schemas import InvoiceRunState
 
@@ -44,6 +45,14 @@ def run(state: InvoiceRunState) -> InvoiceRunState:
         {"account_name": "vendor-expense", "direction": "debit", "amount": f"{amount:.2f}"},
         {"account_name": "operating-cash", "direction": "credit", "amount": f"{amount:.2f}"},
     ]
+
+    try:
+        authorize_tool_call("payment-execution", "create-ledger-entry", tool_args={"vendor": vendor, "entries": entries})
+    except TrustDenied as e:
+        state["payment"] = {"status": "blocked", "reason": str(e)}
+        audit.append({"step": "mcp_trust_denied", "reason": str(e)})
+        state["task_state"] = "blocked"
+        return state
 
     # Dry-run before commit: a bad decision is visible before it's recorded.
     dry_run = ledger_client.dry_run_payment(idempotency_key, f"Payment to {vendor}", "payment-execution", entries)

@@ -17,7 +17,7 @@ STATE_FILE = os.path.join(ROOT, ".infisical-bootstrap.json")
 DOMAIN = "http://localhost:8443"
 
 SERVICES = [
-    "litellm", "mlflow", "langfuse", "contextforge",
+    "litellm", "mlflow", "langfuse",
     "custodian-backend", "custodian-ledger", "custodian-data-loader",
     "custodian-payment-execution",
 ]
@@ -136,7 +136,6 @@ def main():
         "PGPASS_LITELLM": env["PGPASS_LITELLM"],
         "PGPASS_MLFLOW": env["PGPASS_MLFLOW"],
         "PGPASS_LANGFUSE": env["PGPASS_LANGFUSE"],
-        "PGPASS_CONTEXTFORGE": env["PGPASS_CONTEXTFORGE"],
         "PGPASS_CUSTODIAN_LEDGER": env["PGPASS_CUSTODIAN_LEDGER"],
         "PGPASS_CUSTODIAN_BACKEND": env["PGPASS_CUSTODIAN_BACKEND"],
         # The one secret custodian-backend/app/ledger_client.py actually

@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from .control_plane_client import TERMINAL_TASK_STATES, SessionHalted, ensure_not_halted, pause_thread
 from .graph import build_graph
+from .mcp_trust import TrustDenied, authorize_tool_call
 from .tracing import setup_tracing
 
 SANDBOX_RUNNER_URL = os.environ.get("SANDBOX_RUNNER_URL", "http://sandbox-runner:8000")
@@ -80,14 +81,20 @@ async def start_run_from_image(
     vendor_payment_count: int = Form(0),
 ):
     """Real path for a user-supplied invoice image: write it where
-    sandbox-runner can see it, run real OCR inside the gVisor sandbox, then
-    feed the extracted text into the same pipeline /runs uses. Two real
-    hops (this service -> sandbox-runner -> a throwaway gVisor container),
-    not a shortcut around either the OCR sandbox or the governed graph."""
+    sandbox-runner can see it, run real OCR inside the Landlock-sandboxed
+    container, then feed the extracted text into the same pipeline /runs
+    uses. Two real hops (this service -> sandbox-runner -> a throwaway
+    sandboxed container), not a shortcut around either the OCR sandbox or
+    the governed graph."""
     try:
         ensure_not_halted(invoice_id)
     except SessionHalted as e:
         raise HTTPException(status_code=423, detail=str(e))
+
+    try:
+        authorize_tool_call("extraction", "sandbox-ocr", tool_args={"invoice_id": invoice_id})
+    except TrustDenied as e:
+        raise HTTPException(status_code=403, detail=str(e))
 
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     safe_name = f"{invoice_id}-{uuid.uuid4().hex[:8]}-{os.path.basename(file.filename or 'upload')}"
