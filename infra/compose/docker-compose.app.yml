@@ -70,6 +70,7 @@ services:
       POSTGRES_PORT: 5432
       PGPASS_CUSTODIAN_LEDGER: ${PGPASS_CUSTODIAN_LEDGER}
       LEDGER_API_KEY: ${LEDGER_API_KEY}
+      VENDOR_LOOKUP_API_KEY: ${VENDOR_LOOKUP_API_KEY}
       AUDIT_LOG_URL: http://audit-log:8000
     depends_on:
       audit-log:
@@ -133,17 +134,28 @@ services:
     build: ../../custodian-backend
     container_name: custodian-backend
     restart: unless-stopped
+    labels:
+      # Matches the SPIRE registration entry in register-spire-entries.sh -
+      # this is the one real identity actually issued and used by this
+      # process (see app/identity.py). The other 4 per-agent SPIRE entries
+      # can't be issued to this process: SPIRE attests one identity per
+      # workload, and all 4 agents run as function calls inside this same
+      # process, not as 4 separate workloads.
+      custodian.service: backend
     environment:
+      SPIFFE_ENDPOINT_SOCKET: unix:///run/spire/sockets/agent.sock
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       PGPASS_CUSTODIAN_BACKEND: ${PGPASS_CUSTODIAN_BACKEND}
       LITELLM_URL: http://litellm:4000
+      MLFLOW_TRACKING_URI: http://mlflow:5000
       LITELLM_KEY_AGENT_EXTRACTION: ${LITELLM_KEY_AGENT_EXTRACTION}
       LITELLM_KEY_AGENT_RISK_SCORING: ${LITELLM_KEY_AGENT_RISK_SCORING}
       LITELLM_KEY_AGENT_APPROVAL: ${LITELLM_KEY_AGENT_APPROVAL}
       LITELLM_KEY_AGENT_PAYMENT_EXECUTION: ${LITELLM_KEY_AGENT_PAYMENT_EXECUTION}
       POLICY_SERVICE_URL: http://policy-service:8000
       LEDGER_URL: http://custodian-ledger:8000
+      VENDOR_LOOKUP_API_KEY: ${VENDOR_LOOKUP_API_KEY}
       CONTROL_PLANE_URL: http://control-plane:8000
       SETTLEMENT_HOLD_SECONDS: ${SETTLEMENT_HOLD_SECONDS:-20}
       LANGFUSE_URL: http://langfuse-web:3000
@@ -161,6 +173,7 @@ services:
       # a console-uploaded invoice image can be written where the sandboxed
       # OCR container can then read it via its own read-only mount.
       - invoice-images:/data/invoices
+      - spire-agent-sockets:/run/spire/sockets:ro
     ports:
       - "127.0.0.1:8000:8000"
     networks:

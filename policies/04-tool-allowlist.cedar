@@ -1,6 +1,9 @@
-// Explicit per-agent tool allowlist through the MCP trust proxy
-// (custodian-backend/app/mcp_trust.py) - default deny, no open discovery.
+// Explicit per-agent tool allowlist, checked via policy-service on every
+// InvokeTool request (e.g. custodian-sandbox-runner's own authorization
+// check before spawning a sandbox) - default deny, no open discovery.
 // Each permit names exactly the tools that agent's role needs; nothing else.
+// Standalone Cedar logic - not related to the removed mcp_trust_proxy
+// check (see INSTRUCTIONS.md 4.5), which was a separate Python-level gate.
 permit (
     principal == Custodian::Agent::"extraction",
     action == Custodian::Action::"InvokeTool",

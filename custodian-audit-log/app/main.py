@@ -2,10 +2,23 @@
 SHA-256 hash of the previous entry, written to MinIO with Object Lock in
 compliance mode (genuine WORM). Postgres is a fast-queryable mirror; MinIO
 is the source of truth.
+
+Continuous integrity watchdog: /verify is a point-in-time check - on its
+own, a tamper that's reverted before anyone happens to call it leaves no
+trace. The background loop below closes that gap by calling the same real
+check on a schedule and, the moment it finds a *new* break, writing that
+finding as its own entry into this same tamper-proof chain. Object Lock
+can't stop an entry once written from being altered - but nothing stops a
+new entry being added, so "we detected tampering at this timestamp" becomes
+just as permanent as anything else here, even if the tampered value itself
+gets quietly put back afterward.
 """
 import hashlib
 import json
+import logging
 import os
+import threading
+import time
 from datetime import datetime, timezone
 
 import boto3
@@ -16,6 +29,16 @@ from pydantic import BaseModel
 app = FastAPI(title="custodian-audit-log", version="1.0.0")
 
 MINIO_BUCKET = "custodian-audit-log"
+VERIFY_INTERVAL_SECONDS = int(os.environ.get("VERIFY_INTERVAL_SECONDS", "30"))
+
+_logger = logging.getLogger("custodian-audit-log")
+
+# In-memory only, same pattern as control-plane's own watchdog state
+# (halted_sessions/paused_agents): tracks which entry IDs are *currently*
+# known broken, so a persisting break isn't re-logged every single tick -
+# only the transition into and out of a broken state gets its own entry.
+_known_broken_ids: set[int] = set()
+_watchdog_lock = threading.Lock()
 
 
 def _pg_connect():
@@ -58,6 +81,9 @@ def ensure_schema():
     conn.commit()
     conn.close()
 
+    thread = threading.Thread(target=_verify_watchdog_loop, daemon=True)
+    thread.start()
+
 
 class AppendRequest(BaseModel):
     event_type: str
@@ -69,13 +95,10 @@ def _canonical(d: dict) -> str:
     return json.dumps(d, sort_keys=True, separators=(",", ":"), default=str)
 
 
-@app.get("/health")
-def health():
-    return {"status": "ok"}
-
-
-@app.post("/append")
-def append_entry(req: AppendRequest):
+def _append_internal(event_type: str, source_service: str, payload: dict) -> dict:
+    """The real append logic, shared by the /append endpoint and the
+    watchdog - a tamper-detection finding is written through the exact same
+    path as any other event, not a separate/weaker one."""
     conn = _pg_connect()
     with conn.cursor() as cur:
         cur.execute("SELECT entry_hash FROM audit_log_chain ORDER BY id DESC LIMIT 1")
@@ -84,9 +107,9 @@ def append_entry(req: AppendRequest):
 
         timestamp = datetime.now(timezone.utc).isoformat()
         entry = {
-            "event_type": req.event_type,
-            "source_service": req.source_service,
-            "payload": req.payload,
+            "event_type": event_type,
+            "source_service": source_service,
+            "payload": payload,
             "prev_hash": prev_hash,
             "timestamp": timestamp,
         }
@@ -108,37 +131,15 @@ def append_entry(req: AppendRequest):
                 (event_type, source_service, payload, prev_hash, entry_hash, minio_key, hashed_timestamp)
             VALUES (%s, %s, %s, %s, %s, %s, %s)
             """,
-            (req.event_type, req.source_service, json.dumps(req.payload), prev_hash, entry_hash, minio_key, timestamp),
+            (event_type, source_service, json.dumps(payload), prev_hash, entry_hash, minio_key, timestamp),
         )
     conn.commit()
     conn.close()
     return {"entry_hash": entry_hash, "prev_hash": prev_hash, "minio_key": minio_key}
 
 
-@app.get("/entries")
-def list_entries(limit: int = 50):
-    conn = _pg_connect()
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT id, event_type, source_service, payload, prev_hash, entry_hash, created_at "
-            "FROM audit_log_chain ORDER BY id DESC LIMIT %s", (limit,),
-        )
-        cols = [d.name for d in cur.description]
-        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
-    conn.close()
-    for r in rows:
-        r["created_at"] = r["created_at"].isoformat()
-    return rows
-
-
-@app.get("/verify")
-def verify_chain():
-    """Recomputes every entry_hash, confirms prev_hash linkage, and
-    cross-checks each entry's MinIO copy still reads back byte-identical.
-    Object Lock stops a locked version from being purged, but a new
-    version or delete marker can still shadow it - a root credential
-    bypasses bucket policy the same way AWS root does. Postgres-only
-    verification would miss that; this endpoint doesn't."""
+def _compute_breaks() -> list[dict]:
+    """The real check, shared by the /verify endpoint and the watchdog."""
     conn = _pg_connect()
     with conn.cursor() as cur:
         cur.execute(
@@ -187,4 +188,86 @@ def verify_chain():
                     raise
         expected_prev = r["entry_hash"]
 
-    return {"valid": len(breaks) == 0, "entries_checked": len(rows), "breaks": breaks}
+    return breaks
+
+
+def _verify_watchdog_loop():
+    while True:
+        try:
+            _watchdog_tick()
+        except Exception as e:
+            _logger.warning("verify watchdog tick error: %s", e)
+        time.sleep(VERIFY_INTERVAL_SECONDS)
+
+
+def _watchdog_tick():
+    breaks = _compute_breaks()
+    current_broken = {b["id"]: b["reason"] for b in breaks}
+
+    with _watchdog_lock:
+        newly_broken = {i: r for i, r in current_broken.items() if i not in _known_broken_ids}
+        newly_recovered = _known_broken_ids - current_broken.keys()
+        _known_broken_ids.clear()
+        _known_broken_ids.update(current_broken.keys())
+
+    # Writing these calls _append_internal, which is itself a new real
+    # entry chained onto the log - it does not touch or need to touch the
+    # broken entry itself, so it succeeds even while that entry is broken.
+    for entry_id, reason in newly_broken.items():
+        _logger.warning("audit log tamper detected: entry %s - %s", entry_id, reason)
+        _append_internal("audit_log_tamper_detected", "audit-log-watchdog", {
+            "entry_id": entry_id, "reason": reason,
+            "detected_at": datetime.now(timezone.utc).isoformat(),
+        })
+    for entry_id in newly_recovered:
+        _append_internal("audit_log_tamper_resolved", "audit-log-watchdog", {
+            "entry_id": entry_id,
+            "resolved_at": datetime.now(timezone.utc).isoformat(),
+        })
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/append")
+def append_entry(req: AppendRequest):
+    return _append_internal(req.event_type, req.source_service, req.payload)
+
+
+@app.get("/entries")
+def list_entries(limit: int = 50):
+    conn = _pg_connect()
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, event_type, source_service, payload, prev_hash, entry_hash, created_at "
+            "FROM audit_log_chain ORDER BY id DESC LIMIT %s", (limit,),
+        )
+        cols = [d.name for d in cur.description]
+        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    conn.close()
+    for r in rows:
+        r["created_at"] = r["created_at"].isoformat()
+    return rows
+
+
+@app.get("/verify")
+def verify_chain():
+    """Recomputes every entry_hash, confirms prev_hash linkage, and
+    cross-checks each entry's MinIO copy still reads back byte-identical.
+    Object Lock stops a locked version from being purged, but a new
+    version or delete marker can still shadow it - a root credential
+    bypasses bucket policy the same way AWS root does. Postgres-only
+    verification would miss that; this endpoint doesn't.
+
+    This is still only a point-in-time check when called directly - see
+    the module docstring and _verify_watchdog_loop for the continuous
+    version that makes even a reverted tamper leave a permanent trace."""
+    breaks = _compute_breaks()
+    entries_checked = _pg_connect()
+    with entries_checked.cursor() as cur:
+        cur.execute("SELECT count(*) FROM audit_log_chain")
+        count = cur.fetchone()[0]
+    entries_checked.close()
+    return {"valid": len(breaks) == 0, "entries_checked": count, "breaks": breaks}

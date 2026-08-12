@@ -89,6 +89,7 @@ These use a fixed literal prefix followed by `openssl rand -hex N`, glued togeth
 | `MINIO_ROOT_USER`                  | `echo "custodian_admin_$(openssl rand -hex 4)"`      |
 | `LITELLM_MASTER_KEY`               | `echo "sk-custodian-master-$(openssl rand -hex 16)"` |
 | `LEDGER_API_KEY`                   | `echo "ldg-$(openssl rand -hex 16)"`                 |
+| `VENDOR_LOOKUP_API_KEY`            | `echo "vlk-$(openssl rand -hex 16)"`                 |
 | `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` | `echo "pk-lf-$(openssl rand -hex 16)"`               |
 | `LANGFUSE_INIT_PROJECT_SECRET_KEY` | `echo "sk-lf-$(openssl rand -hex 16)"`               |
 

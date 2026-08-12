@@ -78,3 +78,16 @@ def commit_payment(idempotency_key: str, description: str, requested_by: str, en
         "idempotency_key": idempotency_key, "description": description,
         "requested_by": requested_by, "entries": entries,
     })
+
+
+def record_vendor_payment(vendor_name: str, amount: float, idempotency_key: str) -> dict:
+    """Called only after a real payment settles - closes the vendor-history
+    loop so the same vendor's next payment is correctly recognized as known,
+    and adds a real itemized historical_payments row so the next lookup can
+    reason about this vendor's real amount pattern (see vendor_lookup.py for
+    the read side). Uses the same Infisical-brokered LEDGER_API_KEY as
+    commit_payment, not the narrower lookup key: this is a write, and only
+    Payment-Execution's trust tier should cause it."""
+    return _ledger_request("POST", "/vendors/record-payment", {
+        "vendor_name": vendor_name, "amount": f"{amount:.2f}", "idempotency_key": idempotency_key,
+    })

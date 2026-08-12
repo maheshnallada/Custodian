@@ -5,7 +5,6 @@ import uuid
 from .. import ledger_client
 from ..capability import require_capability
 from ..control_plane_client import heartbeat, kill_switch_status
-from ..mcp_trust import TrustDenied, authorize_tool_call
 from ..policy_client import PolicyDenied, authorize
 from ..schemas import InvoiceRunState
 
@@ -46,14 +45,6 @@ def run(state: InvoiceRunState) -> InvoiceRunState:
         {"account_name": "operating-cash", "direction": "credit", "amount": f"{amount:.2f}"},
     ]
 
-    try:
-        authorize_tool_call("payment-execution", "create-ledger-entry", tool_args={"vendor": vendor, "entries": entries})
-    except TrustDenied as e:
-        state["payment"] = {"status": "blocked", "reason": str(e)}
-        audit.append({"step": "mcp_trust_denied", "reason": str(e)})
-        state["task_state"] = "blocked"
-        return state
-
     # Dry-run before commit: a bad decision is visible before it's recorded.
     dry_run = ledger_client.dry_run_payment(idempotency_key, f"Payment to {vendor}", "payment-execution", entries)
     audit.append({"step": "ledger_dry_run", "result": dry_run})
@@ -81,6 +72,18 @@ def run(state: InvoiceRunState) -> InvoiceRunState:
 
     result = ledger_client.commit_payment(idempotency_key, f"Payment to {vendor}", "payment-execution", entries)
     audit.append({"step": "ledger_commit", "result": result})
+
+    # Closes the vendor-history loop (Vendor Governance): only a genuinely
+    # settled payment updates the real record risk-scoring's lookup reads
+    # next time, so this vendor's next payment is correctly recognized as
+    # known instead of being flagged first-seen forever. Fails open - the
+    # payment already settled above; a bookkeeping-update failure here must
+    # not turn a successful payment into an error response.
+    try:
+        vendor_record = ledger_client.record_vendor_payment(vendor, amount, idempotency_key)
+        audit.append({"step": "vendor_history_recorded", "result": vendor_record})
+    except Exception as e:
+        audit.append({"step": "vendor_history_record_failed", "reason": str(e)})
 
     state["payment"] = {"status": "settled", "ledger_transaction_id": result["transaction_id"]}
     state["task_state"] = "settled"

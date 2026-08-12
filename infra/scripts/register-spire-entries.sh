@@ -30,6 +30,14 @@ register "agent/risk-scoring"      "docker:label:custodian.agent:risk-scoring"
 register "agent/approval"          "docker:label:custodian.agent:approval"
 register "agent/payment-execution" "docker:label:custodian.agent:payment-execution"
 
+# custodian-backend runs all 4 agents above as in-process function calls, not
+# as 4 separate workloads - SPIRE attests one identity per process, so those
+# 4 entries can never actually be issued to it. This 5th entry is the one
+# that's real and actually used: the backend process's own identity, fetched
+# at startup via the Workload API (app/identity.py) and required before it
+# will serve any request.
+register "service/custodian-backend" "docker:label:custodian.service:backend"
+
 # Verification-only entry: matched by unix uid instead of a docker label, so
 # Phase 1 can prove real SVID issuance without also having to solve
 # docker.sock group permissions for the docker workload attestor (addressed

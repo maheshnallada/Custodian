@@ -8,11 +8,17 @@ from pydantic import BaseModel
 
 from .control_plane_client import TERMINAL_TASK_STATES, SessionHalted, ensure_not_halted, pause_thread
 from .graph import build_graph
-from .mcp_trust import TrustDenied, authorize_tool_call
+from .identity import current_identity, fetch_identity
 from .tracing import setup_tracing
 
 SANDBOX_RUNNER_URL = os.environ.get("SANDBOX_RUNNER_URL", "http://sandbox-runner:8000")
 UPLOAD_DIR = "/data/invoices/uploads"
+
+# No valid identity, no action (Identity Governance, INSTRUCTIONS.md 4.1):
+# module-level, not inside a startup hook, so the process never reaches a
+# state where it could serve a request without first proving who it is - a
+# failure here crashes the container instead of coming up falsely healthy.
+fetch_identity()
 
 app = FastAPI(title="custodian-backend", version="1.0.0")
 setup_tracing(app)
@@ -28,29 +34,21 @@ def get_graph():
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "spiffe_id": current_identity()}
 
 
 class StartRunRequest(BaseModel):
     invoice_id: str
     ocr_text: str
     source: str = "manual"
-    vendor_first_seen: bool = False
-    vendor_payment_count: int = 0
 
 
 @app.post("/runs")
 def start_run(req: StartRunRequest):
-    return _run_pipeline(
-        invoice_id=req.invoice_id,
-        ocr_text=req.ocr_text,
-        source=req.source,
-        vendor_first_seen=req.vendor_first_seen,
-        vendor_payment_count=req.vendor_payment_count,
-    )
+    return _run_pipeline(invoice_id=req.invoice_id, ocr_text=req.ocr_text, source=req.source)
 
 
-def _run_pipeline(invoice_id: str, ocr_text: str, source: str, vendor_first_seen: bool, vendor_payment_count: int):
+def _run_pipeline(invoice_id: str, ocr_text: str, source: str):
     thread_id = invoice_id
     try:
         ensure_not_halted(thread_id)
@@ -59,11 +57,13 @@ def _run_pipeline(invoice_id: str, ocr_text: str, source: str, vendor_first_seen
 
     graph = get_graph()
     initial_state = {
+        # vendor_first_seen/vendor_payment_count are deliberately not
+        # accepted here (Vendor Governance): risk_scoring.py looks these up
+        # for real from the ledger's vendor history instead of trusting a
+        # client-supplied, self-reportable fraud-relevant flag.
         "invoice_id": invoice_id,
         "ocr_text": ocr_text,
         "source": source,
-        "vendor_first_seen": vendor_first_seen,
-        "vendor_payment_count": vendor_payment_count,
         "audit_trail": [],
         "task_state": "submitted",
     }
@@ -77,8 +77,6 @@ def _run_pipeline(invoice_id: str, ocr_text: str, source: str, vendor_first_seen
 async def start_run_from_image(
     file: UploadFile = File(...),
     invoice_id: str = Form(...),
-    vendor_first_seen: bool = Form(False),
-    vendor_payment_count: int = Form(0),
 ):
     """Real path for a user-supplied invoice image: write it where
     sandbox-runner can see it, run real OCR inside the Landlock-sandboxed
@@ -90,11 +88,6 @@ async def start_run_from_image(
         ensure_not_halted(invoice_id)
     except SessionHalted as e:
         raise HTTPException(status_code=423, detail=str(e))
-
-    try:
-        authorize_tool_call("extraction", "sandbox-ocr", tool_args={"invoice_id": invoice_id})
-    except TrustDenied as e:
-        raise HTTPException(status_code=403, detail=str(e))
 
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     safe_name = f"{invoice_id}-{uuid.uuid4().hex[:8]}-{os.path.basename(file.filename or 'upload')}"
@@ -114,13 +107,7 @@ async def start_run_from_image(
         raise HTTPException(status_code=502, detail=f"sandboxed OCR failed: {detail}")
 
     ocr_text = resp.json()["ocr_text"]
-    return _run_pipeline(
-        invoice_id=invoice_id,
-        ocr_text=ocr_text,
-        source="image-upload",
-        vendor_first_seen=vendor_first_seen,
-        vendor_payment_count=vendor_payment_count,
-    )
+    return _run_pipeline(invoice_id=invoice_id, ocr_text=ocr_text, source="image-upload")
 
 
 def _pause_if_terminal(thread_id: str, result: dict):

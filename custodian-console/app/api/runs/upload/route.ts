@@ -16,8 +16,6 @@ export async function POST(req: Request) {
   }
   outgoing.set("file", file);
   outgoing.set("invoice_id", String(incoming.get("invoice_id") ?? ""));
-  outgoing.set("vendor_first_seen", String(incoming.get("vendor_first_seen") ?? "false"));
-  outgoing.set("vendor_payment_count", String(incoming.get("vendor_payment_count") ?? "0"));
 
   const res = await fetch(`${BACKEND_URL}/runs/from-image`, {
     method: "POST",

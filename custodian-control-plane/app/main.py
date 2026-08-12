@@ -105,26 +105,39 @@ def _watchdog_loop():
 
 
 def _check_stale_heartbeats():
+    """Flags a thread only when its most recent heartbeat, from ANY agent,
+    is stale - not when any single agent's row is stale. Each of the 4
+    agents heartbeats once as it starts its step, then moves on; extraction
+    heartbeats once near the very start of a run and never again once its
+    step is done. Checking each (agent, thread_id) row independently (the
+    original bug here) meant extraction's one early heartbeat would always
+    eventually cross the staleness threshold on its own, even while
+    risk-scoring/approval/payment-execution were actively and correctly
+    working the same thread afterward - confirmed for real: a genuine,
+    still-progressing run got auto-halted mid-settlement-hold this way,
+    18 real seconds after payment-execution's own fresh heartbeat, because
+    extraction's heartbeat from earlier in the same run had aged past 45s."""
     conn = _pg_connect()
     with conn.cursor() as cur:
         # Threads paused for human review are excluded - a human's review
         # time is unbounded, not a missed heartbeat.
         cur.execute(
-            "SELECT agent, thread_id, last_seen FROM heartbeats h "
-            "WHERE last_seen < now() - interval '%s seconds' "
-            "AND NOT EXISTS (SELECT 1 FROM paused_threads p WHERE p.thread_id = h.thread_id)",
+            "SELECT thread_id, max(last_seen) AS last_seen FROM heartbeats h "
+            "WHERE NOT EXISTS (SELECT 1 FROM paused_threads p WHERE p.thread_id = h.thread_id) "
+            "GROUP BY thread_id "
+            "HAVING max(last_seen) < now() - interval '%s seconds'",
             (HEARTBEAT_STALE_SECONDS,),
         )
         stale = cur.fetchall()
     conn.close()
-    for agent, thread_id, last_seen in stale:
+    for thread_id, last_seen in stale:
         if thread_id in state["halted_sessions"]:
             continue
         with state_lock:
             state["halted_sessions"].add(thread_id)
         _audit("kill_switch_trip", {
             "scope": "session", "target": thread_id, "automatic": True,
-            "reason": f"missed heartbeat from agent={agent!r}, last seen {last_seen}",
+            "reason": f"no heartbeat from any agent since {last_seen}",
         })
 
 

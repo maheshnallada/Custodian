@@ -200,6 +200,13 @@ against 60 real invoices with known correct answers. The good version
 passes and gets marked usable; the bad version fails and gets blocked.
 Takes a few minutes (real AI calls, rate-limited on purpose).
 
+**Run this before Step 6.** The real Extraction agent inside
+`custodian-backend` loads its actual prompt from MLflow's `production`-aliased
+version at container startup — the same version this step just promoted. If
+`custodian-backend` starts before this step has ever run (or MLflow is
+unreachable), it falls back to a bundled default prompt instead of failing,
+but you won't be running the version this gate actually vetted.
+
 ### Step 5 — Policy (check the rulebook is valid)
 
 ```sh
@@ -250,3 +257,89 @@ sh infra/scripts/compose.sh ps --format "table {{.Name}}\t{{.Status}}"
 Every service should show `healthy`, except `custodian-om-ingestion` and
 `custodian-spire-agent`, which don't have a healthcheck defined and should
 just show `Up`.
+
+Confirm the Extraction agent actually loaded the MLflow-promoted prompt
+(from Step 4), not its bundled fallback:
+```sh
+docker exec custodian-backend python3 -c "
+from app.nodes import extraction
+print('using MLflow-promoted prompt' if extraction.EXTRACTION_PROMPT != extraction._FALLBACK_PROMPT else 'FALLBACK - re-run Step 4, then restart custodian-backend')
+"
+```
+
+## Troubleshooting
+
+**The Policies page (`/policies`) is empty, or any service fails to start with
+`error while creating mount source path '/run/desktop/mnt/host/<drive>/...': mkdir ...: file exists`.**
+This is a Docker Desktop for Windows/WSL2 bug, not a bug in this project: the
+WSL2 VM's synthetic mount tree for your drive gets wedged at the drive-root
+level, blocking *every* bind mount under that drive (not just one folder) -
+you may see it on `custodian-console`'s `../../policies` mount, on
+`minio-init`, or on any other bind-mounted service. A plain `docker restart`
+or even `--force-recreate` will not fix it - it fails again immediately,
+identically, because the wedge is in Docker Desktop's VM, not the container.
+Fix:
+```sh
+wsl --shutdown
+```
+then reopen Docker Desktop, wait for it to report "running," and re-run
+```sh
+sh infra/scripts/compose.sh up -d
+```
+This stops every container in your Docker environment (not just this
+project's) while it restarts, so expect a brief full outage of anything
+else you have running in Docker.
+
+**After a `wsl --shutdown`, several services are "healthy" in `docker ps` but
+unreachable from your browser/`curl` on their published `localhost` port**
+(seen on `custodian-backend`, `litellm`, `mlflow`, `prometheus`, `grafana`,
+`minio`, `spire-server`, `custodian-ledger`, `policy-service`, `audit-log`,
+`control-plane`, `keycloak`, `infisical`, `presidio-analyzer`, `om-server` -
+essentially any service with a published host port can be affected). The
+container's own healthcheck runs *inside* the container's network namespace,
+so it stays green even though Docker Desktop's host-side port forwarding
+didn't come back cleanly. Confirm with a container that's internally fine but
+externally unreachable, then force-recreate it to make Docker Desktop rebind
+the port:
+```sh
+sh infra/scripts/compose.sh up -d --force-recreate <service-name>
+```
+If several services are affected, it's simplest to just recreate everything:
+```sh
+sh infra/scripts/compose.sh up -d --force-recreate
+```
+
+**`custodian-spire-agent` is crash-looping with
+`x509svid: could not verify leaf certificate: x509: certificate signed by
+unknown authority`.** The agent's persisted SVID/trust bundle no longer
+matches the server (common after the data volume is reset or the SVID's
+renewal window is missed). Re-attest with a fresh join token:
+```sh
+sh infra/scripts/compose.sh stop spire-agent
+docker rm custodian-spire-agent custodian-spire-agent-data-init
+docker volume rm custodian_spire-agent-data
+docker volume create custodian_spire-agent-data
+sh infra/scripts/setup-spire.sh
+sh infra/scripts/compose.sh up -d spire-agent-data-init
+sh infra/scripts/compose.sh up -d --force-recreate spire-agent
+```
+Confirm with `docker exec custodian-spire-agent /opt/spire/bin/spire-agent healthcheck -socketPath /run/spire/sockets/agent.sock`.
+
+**Traces stop appearing in Langfuse (`/api/public/v2/observations` returns
+nothing new) after you've force-recreated `postgres`.** `langfuse-web` and
+`langfuse-worker` hold a persistent database connection pool that doesn't
+survive `postgres` being recreated (you'll see `terminating connection due to
+administrator command` in `docker logs custodian-langfuse-web`). The Python
+services in this stack open a fresh connection per request so they're
+unaffected - only Langfuse's Node/Prisma layer needs a manual nudge:
+```sh
+sh infra/scripts/compose.sh up -d --force-recreate langfuse-web langfuse-worker
+```
+
+**A `/runs` request occasionally fails with HTTP 500 and
+`Tool call validation failed: ... attempted to call tool 'guardrailVerdict'
+which was not in request.tools`.** This is the Groq-hosted guardrail model
+(`custodian-guardrail`, a small open-weight model) occasionally failing to
+format its own structured tool call correctly - a real reliability
+characteristic of that model, not a bug in this project. It's transient:
+simply retry the same request.

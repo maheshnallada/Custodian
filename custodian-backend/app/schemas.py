@@ -46,8 +46,6 @@ class InvoiceRunState(TypedDict, total=False):
     image_path: str
     ocr_text: str
     source: str
-    vendor_first_seen: bool
-    vendor_payment_count: int
 
     extraction: dict
     risk: dict

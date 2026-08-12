@@ -15,8 +15,6 @@ type RunResult = {
 export default function SubmitPage() {
   const [file, setFile] = useState<File | null>(null);
   const [invoiceId, setInvoiceId] = useState("");
-  const [vendorFirstSeen, setVendorFirstSeen] = useState(true);
-  const [vendorPaymentCount, setVendorPaymentCount] = useState(0);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<RunResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -34,8 +32,6 @@ export default function SubmitPage() {
     const form = new FormData();
     form.set("file", file);
     form.set("invoice_id", id);
-    form.set("vendor_first_seen", String(vendorFirstSeen));
-    form.set("vendor_payment_count", String(vendorPaymentCount));
 
     const res = await fetch("/api/runs/upload", { method: "POST", body: form });
     const data = await res.json();
@@ -51,10 +47,11 @@ export default function SubmitPage() {
     <div className="flex flex-col gap-4">
       <h1 className="text-xl font-semibold">Submit an invoice image</h1>
       <p className="text-sm text-neutral-400">
-        Uploads a real image, runs it through the gVisor-sandboxed OCR worker, then feeds the
-        extracted text into the real governed pipeline (extraction → risk scoring → approval →
-        payment). Requires the sandbox&apos;s one-time gVisor setup step - see{" "}
-        <code className="text-neutral-300">infra/scripts/setup-gvisor.sh</code>.
+        Uploads a real image, runs it through the sandboxed OCR worker (hardened Docker plus a
+        real Landlock kernel ruleset - see <code className="text-neutral-300">docs/scenarios/11-sandbox-isolation.md</code>),
+        then feeds the extracted text into the real governed pipeline (extraction → risk scoring
+        → approval → payment). No setup step needed - Landlock is a plain kernel feature the
+        sandbox applies to itself.
       </p>
 
       <div className="flex flex-col gap-3 rounded border border-neutral-800 p-4">
@@ -77,26 +74,12 @@ export default function SubmitPage() {
             className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm"
           />
         </div>
-        <div className="flex items-center gap-4">
-          <label className="flex items-center gap-2 text-sm text-neutral-400">
-            <input
-              type="checkbox"
-              checked={vendorFirstSeen}
-              onChange={(e) => setVendorFirstSeen(e.target.checked)}
-            />
-            Vendor first seen
-          </label>
-          <label className="flex items-center gap-2 text-sm text-neutral-400">
-            Prior payments to this vendor
-            <input
-              type="number"
-              min={0}
-              value={vendorPaymentCount}
-              onChange={(e) => setVendorPaymentCount(Number(e.target.value))}
-              className="w-20 rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm"
-            />
-          </label>
-        </div>
+        <p className="text-xs text-neutral-500">
+          Whether this vendor is first-seen, and their prior payment count, is looked up for
+          real from the ledger&apos;s vendor history during risk-scoring - not something you
+          set here. See the <Link href="/policies" className="underline">Policies</Link> page
+          for the dual-approval rule this feeds.
+        </p>
         <button
           disabled={busy}
           onClick={submit}
