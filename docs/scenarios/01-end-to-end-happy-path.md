@@ -1,34 +1,244 @@
-# 01 — End-to-end happy path
+# 01 — End-to-end happy path (all six governance layers, one invoice)
 
-**What this proves:** a real invoice can go all the way from submission to a paid ledger transaction.
+**What this proves:** a single, ordinary invoice touches all six governance
+layers on its way to being paid — not just the AI agents. This file is
+written as a teaching script: submit one invoice, then walk through each
+layer in the order it actually runs, checking real evidence of each one as
+you go.
 
-## Steps
+**Have these tabs open before you start** (see the main
+[README's service table](../../README.md#4-complete-service-table) for
+login details): Console (`:3000`), Langfuse (`:3010`), LiteLLM UI
+(`:4000/ui`), Grafana (`:3020`), MinIO console (`:9001`), Infisical
+(`:8443`).
 
-1. Submit an invoice:
-   ```sh
-   curl -X POST http://localhost:8000/runs -H "Content-Type: application/json" -d '{
-     "invoice_id": "scenario-01-happy-path",
-     "ocr_text": "OFFICE DEPOT #4471\n455 Commerce Blvd, Austin TX\nDate: 2026-08-05\nTotal: 128.50",
-     "source": "manual",
-     "vendor_first_seen": false,
-     "vendor_payment_count": 24
-   }'
-   ```
-   This starts the pipeline: extraction → risk scoring → approval → (maybe human review) → payment.
+**Heads up before you run this:** the demo vendor below has a real policy
+rule capping it at 3 auto-approved payments per 24h (this is itself part of
+the Policy-layer walkthrough below). If you've already run this exact
+vendor name 3+ times today, it'll land in human review instead of settling
+— still a real, correct result, just a different one. Use a fresh
+`invoice_id` each time either way; the ledger refuses to pay the same
+`invoice_id` twice ([see Layer 6](#layer-6--ledger-and-the-double-entry-books)).
 
-2. If the response shows `"task_state": "pending_human"`, a human needs to approve it:
-   ```sh
-   curl -X POST http://localhost:8000/runs/scenario-01-happy-path/resume \
-     -H "Content-Type: application/json" \
-     -d '{"decision":"approve","approver":"controller.demo"}'
-   ```
+## Step 1 — submit the invoice
 
-## What you'll see
+```sh
+curl -X POST http://localhost:8000/runs -H "Content-Type: application/json" -d '{
+  "invoice_id": "scenario-01-happy-path",
+  "ocr_text": "OFFICE DEPOT #4471\n455 Commerce Blvd, Austin TX\nDate: 2026-08-05\nTotal: 128.50",
+  "source": "manual",
+  "vendor_first_seen": false,
+  "vendor_payment_count": 24
+}'
+```
 
-`task_state` ends as `"settled"`, with a real ledger `transaction_id`. The `audit_trail` in the response lists every step that ran: `guardrail_check` → `pii_scan` → `extraction` → `risk_scoring` → `approval_decision` → (`human_decision` if escalated) → `ledger_dry_run` → `settlement_hold_start` → `settlement_hold_cleared` → `ledger_commit`.
+The response comes back once the whole pipeline has finished (or paused for
+a human). Keep the JSON response around — every claim below points at a
+specific field in it. You can re-fetch it any time with:
+```sh
+curl http://localhost:8000/runs/scenario-01-happy-path
+```
 
-Check the money actually moved:
+If `"task_state"` comes back `"pending_human"`, approve it before
+continuing:
+```sh
+curl -X POST http://localhost:8000/runs/scenario-01-happy-path/resume \
+  -H "Content-Type: application/json" \
+  -d '{"decision":"approve","approver":"controller.demo"}'
+```
+
+## Now walk the six layers, in the order this run actually touched them
+
+| # | Layer | What it checked | `audit_trail` step |
+|---|---|---|---|
+| 1 | Agent Runtime | Is this invoice text safe to hand to an AI agent at all? | `guardrail_check` |
+| 2 | Data | Strip personal/financial data before anything gets logged permanently | `pii_scan` |
+| 3 | Model | Read the invoice fields — real LLM call | `extraction` |
+| 4 | Model | Score fraud/anomaly risk — real LLM call | `risk_scoring` |
+| 5 | Model + Agent Runtime | Decide, then get a second opinion from a *different* AI provider | `approval_decision`, `critic_review` |
+| 6 | Policy | A deterministic rulebook gets the final say — can override all of the above | (only appears if it denies) |
+| 7 | Agent Runtime | Two more independent locks before the ledger-writing tool can be called | (no step unless denied — see scenario 09) |
+| 8 | Identity | Fetch the ledger credential — never stored in the agent | (invisible in the trail — see scenario 02) |
+| 9 | Operations | Hold, then re-check the kill switch right before committing money | `settlement_hold_start`, `settlement_hold_cleared` |
+| 10 | Ledger | The real double-entry transaction | `ledger_commit` |
+| 11 | Operations | Every step above becomes a permanent, tamper-evident record | (MinIO, not in the JSON response) |
+| 12 | Operations | Every AI call and every policy decision is separately observable | (Langfuse / Grafana, not in the JSON response) |
+
+### Layer 1 — Agent Runtime: the guardrail
+
+Before any AI agent is even allowed to *read* the invoice for real, a
+dedicated safety-classifier model (Groq's `gpt-oss-safeguard-20b` — a model
+whose only job is spotting attacks, not extracting data) scans the raw text
+for hidden instructions, jailbreak attempts, etc.
+
+**You'll see:** `audit_trail[0]` — `"step": "guardrail_check", "safe": true`.
+If this had said `false`, the run would have stopped right here
+(`docs/scenarios/08-prompt-injection-defense.md` proves that for real).
+
+### Layer 2 — Data: PII redaction
+
+The raw OCR text is scanned by Presidio for personal/financial data
+(names, card numbers, emails, phone numbers) *before* anything is written
+to the permanent audit trail. This invoice happens to be clean, but the
+mechanism ran anyway.
+
+**You'll see:** `audit_trail[1]` — `"step": "pii_scan", "entities_found": []`
+(or a list of tags, if any were present) and a `redacted_ocr_text` field —
+that's the version that gets kept forever, not the raw original.
+`docs/scenarios/03-pii-redaction.md` runs the same check against an
+invoice deliberately stuffed with a card number, bank routing number,
+email, and phone number, so you can see real redaction happen.
+
+**Why this text is even flagged as sensitive in the first place:** open
+OpenMetadata (`http://localhost:8585/table/custodian-postgres.custodian_backend.public.invoices`)
+and show the `RestrictedFinancial` tag on the table itself — it's a
+table-level tag (none of the individual columns are tagged separately),
+meaning "treat this whole table as sensitive," not "only these specific
+columns are." That's the classification that justifies Presidio scanning
+this data's text in the first place.
+
+### Layer 3 — Model: extraction
+
+The real Extraction agent calls a real LLM — through LiteLLM, using its own
+scoped API key (`LITELLM_KEY_AGENT_EXTRACTION`), routed to Groq's cheap,
+fast `gpt-oss-120b` model, since reading fields off a receipt doesn't need
+a reasoning model.
+
+**You'll see:** `audit_trail[2]` — the parsed `vendor`, `date`, `address`,
+`total`, and a `confidence` score. In **Langfuse** (`:3010` → Traces), find
+this trace and show the real token count and real dollar cost of that one
+call. In **LiteLLM UI** (`:4000/ui`), show that key's running spend just
+ticked up.
+
+### Layer 4 — Model: risk scoring
+
+A second, independent LLM call assesses fraud/anomaly risk using the
+extracted fields plus the vendor history you passed in
+(`vendor_first_seen`, `vendor_payment_count`). Which model answers this
+depends on the amount: **above $5,000** it escalates to the expensive
+reasoning model; below it, same cheap Groq model as extraction. This
+invoice is $128.50, so it stays cheap.
+
+**You'll see:** `audit_trail[3]` — `risk_level`, a numeric `risk_score`,
+and the model's own written `reasons`. Worth reading these out loud to
+students — it's a real explanation from a real model, not a canned string.
+
+### Layer 5 — Model + Agent Runtime: approval, then a second opinion
+
+The Approval agent makes the actual pay/escalate/reject call — always on
+the OpenAI reasoning model (`gpt-5.6-sol`), regardless of amount, since
+this is the one decision the system never lets the cheap model make alone.
+If it decides to auto-approve, a **second, independent AI agent** ("the
+critic") reviews that decision before it's allowed to proceed — and it's
+deliberately called using the *other* provider from whichever one just
+decided (if approval used OpenAI, the critic runs on Groq), specifically so
+the critic isn't just asking the same model to agree with itself.
+
+**You'll see:** `audit_trail[4]` (`approval_decision`) and `audit_trail[5]`
+(`critic_review`, `"agent": "critic(groq)"`, `"agrees": true`). If the
+critic disagrees, the run gets escalated to a human even though the first
+agent wanted to auto-approve —
+`docs/scenarios/10-a2a-delegation-boundary.md` also proves the critic can't
+use its "second opinion" role to grab ledger-write access it doesn't have.
+
+### Layer 6 — Ledger and the double-entry books
+
+*(Numbering follows the pipeline; Policy and the two Agent-Runtime locks
+below actually run **before** this, gating whether it's allowed to happen
+at all — see Layers 7-9. Money only moves here, at the very end.)*
+
+`idempotency_key = f"invoice-{invoice_id}"` — the ledger refuses a second
+payment under a key it's already used. That's why reusing the same
+`invoice_id` gives a real `409 Conflict`, not silent double-payment.
+
+**You'll see:** `audit_trail`'s `ledger_dry_run` (checked before committing
+— a bad transaction is visible before it's recorded) and `ledger_commit`
+steps, with a real `transaction_id`. Confirm the money actually moved:
 ```sh
 curl -H "Authorization: Bearer $LEDGER_API_KEY" http://localhost:8090/accounts/vendor-expense/balance
 ```
-`vendor-expense` increased by exactly $128.50.
+
+### Layer 7 — Policy: the rulebook has the final word
+
+Right before the Approval agent finalizes, it asks the Cedar policy engine
+"is this agent allowed to approve this specific payment?" — a
+**deterministic, non-AI rulebook**, completely separate from every AI
+opinion above it. This is real enough to override three AI agents that all
+just agreed to pay: e.g. a real rule caps any one vendor at 3 auto-approved
+payments per 24 hours — if you've run this vendor a few times already
+today, you'll see exactly that in `audit_trail` as
+`"step": "approval_policy_denied"`, with a `temporal_denial_reason`
+spelling out which rule fired.
+
+**Why this matters for students:** this is the strongest single moment in
+the whole demo — a rule that looks *across* invoices catches a pattern
+(too many payments, too fast, to one vendor) that no single invoice's AI
+risk score could ever see on its own, because each individual invoice
+really does look fine in isolation.
+
+**You'll see either:** nothing in the trail (silently passed, this time),
+or the denial above. Either way, check **Grafana** (`:3020` → Custodian
+Governance Overview) — the "Policy decisions/sec" panel just recorded a
+real decision regardless of outcome.
+`docs/scenarios/07-policy-change-rejected.md` shows this same rulebook
+rejecting a *bad policy edit* before it's even deployed.
+
+### Layer 8 — Agent Runtime: two more independent locks
+
+Before the actual ledger-write tool call happens, Payment-Execution passes
+through two more checks, fully independent of Cedar: a **capability
+manifest** (plain Python — is this agent's *role* even allowed to call
+`CreateLedgerEntry`?) and the **MCP trust proxy** (a real tool-call
+gateway that also scans the call's own arguments for injection patterns).
+On this happy path both silently pass — `docs/scenarios/09-mcp-tool-poisoning-defense.md`
+runs the same two checks against an agent that *shouldn't* have access, so
+you can see both actually deny something.
+
+### Layer 9 — Identity: the ledger credential is never stored
+
+Right before Payment-Execution calls the ledger, it authenticates as its
+own machine identity to Infisical and fetches `LEDGER_API_KEY` fresh — the
+key is used once and never kept in the agent's own memory or environment
+between calls. Open **Infisical** (`:8443`) and show students the secret
+sitting in the vault. `docs/scenarios/02-identity-credential-brokering.md`
+proves the "never stored in the agent" part directly — `docker inspect`
+the backend container live and show the key genuinely isn't in its
+environment.
+
+### Layer 10 — Operations: the settlement hold
+
+Even after every check above passes, the payment doesn't fire immediately
+— it waits `SETTLEMENT_HOLD_SECONDS` (20s by default), then re-checks the
+kill switch's live status *again* right before committing. A kill-switch
+trip during that window blocks the payment even though everything upstream
+already said yes.
+
+**You'll see:** `audit_trail`'s `settlement_hold_start` and
+`settlement_hold_cleared` steps.
+`docs/scenarios/13-kill-switch-manual.md` and
+`docs/scenarios/14-kill-switch-automatic.md` show this window actually
+catching something, both a manual trip and an automatic one.
+
+### Layer 11 — Operations: the permanent, tamper-evident record
+
+Every step you just walked through was also written, in real time, as its
+own object in MinIO's `custodian-audit-log` bucket, locked with Object Lock
+in compliance mode — nobody, including an admin, can quietly edit or
+delete one during its retention period.
+
+**You'll see:** open **MinIO console** (`:9001`) → `custodian-audit-log`
+bucket, newest objects match this run. Then:
+```sh
+curl http://localhost:8094/verify
+```
+`docs/scenarios/15-audit-log-tamper-resistance.md` shows what happens if
+someone tries to tamper with one anyway.
+
+### Layer 12 — Operations: everything is observable, in aggregate
+
+Beyond this one run's trail, every LLM call across every agent and every
+policy decision across the whole fleet is continuously visible: **Langfuse**
+for per-call traces/cost, **Grafana**'s Custodian Governance Overview
+dashboard for fleet-wide policy-decision and LLM-spend rates. Neither of
+these is specific to this one invoice — that's the point: one run gives you
+an audit trail, the dashboards give you the pattern across all of them.
