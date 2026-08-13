@@ -182,7 +182,12 @@ services:
       om-server:
         condition: service_started
     ports:
-      - "127.0.0.1:8080:8080"
+      # Host side only - internal traffic (om-server's PIPELINE_SERVICE_CLIENT_ENDPOINT
+      # above) always uses the container port 8080 over custodian-net, unaffected by
+      # this mapping. 8080 itself is one of the most commonly-already-bound ports on
+      # any dev machine (other tooling, other projects, IDE proxies); a real fresh
+      # install hit exactly that conflict, so this uses a less contested host port.
+      - "127.0.0.1:8087:8080"
     networks:
       - custodian-net
     volumes:

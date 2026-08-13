@@ -33,8 +33,20 @@ something were wrong.
 | 13 | [Kill switch — manual trip](13-kill-switch-manual.md) | An operator can press a button that overrides everything else, immediately. | Operations |
 | 14 | [Kill switch — automatic triggers](14-kill-switch-automatic.md) | The kill switch also trips itself, with no human involved, when something looks wrong. | Operations |
 | 15 | [Audit log tamper resistance](15-audit-log-tamper-resistance.md) | The audit log detects it if someone tries to secretly edit or delete a past entry. | Operations |
+| 16 | [Dual-agent critic verification](16-dual-agent-critic.md) | A second, different-provider AI model independently reviews a payment decision before it executes — and three real attempts to fool it show *why* it rarely disagrees: everything before it already did its job. | Agent Runtime |
+| 17 | [Confidence-gated execution](17-confidence-gated-execution.md) | Auto-approval requires the deciding agent to also be confident in its own decision, not just have reached one. | Agent Runtime |
+| 18 | [Dry-run before commit](18-dry-run-before-commit.md) | Every payment is computed against the real ledger rules *before* it's committed — and a bad transaction never gets the chance to become real. | Agent Runtime |
+| 19 | [Settlement hold + kill switch mid-hold](19-settlement-hold-kill-switch.md) | Even a payment every agent genuinely agreed to pay can still be stopped during its mandatory cooling-off window. | Agent Runtime / Operations |
+| 20 | [Self-expiring credentials](20-self-expiring-credentials.md) | Workload identities carry a real ~1-hour certificate lifetime, measured live — plus a real incident showing what happens when one expires with no valid way to renew. | Identity |
+| 21 | [Continuous vendor trust scoring](21-continuous-vendor-trust-scoring.md) | The same vendor, same amount, scores completely differently before vs. after real payment history exists — trust is earned from the ledger, not assumed. | Data |
+| 22 | [Data quality gate](22-data-quality-gate.md) | A real Great Expectations checkpoint has its own runnable self-test, and genuinely fails on a real $5.5-billion data error already sitting in the real dataset. | Data |
+| 23 | [Temporal rate limiting (Dogwood)](23-temporal-rate-limiting.md) | No more than 3 approvals to the same vendor in 24 hours — enforced by a real, stateful check Cedar alone can't do. | Policy |
+| 24 | [Continuous tamper watchdog](24-continuous-tamper-watchdog.md) | A tamper that's fixed again before anyone checks still leaves a permanent trace, because something is checking on its own, all the time. | Operations |
+| 25 | [MinIO Object Lock immutability](25-minio-object-lock-immutability.md) | The original locked bytes are provably indestructible — even against root credentials — while a plain write can still stack a shadow version on top. | Operations |
+| 26 | [Observability: tracing](26-observability-tracing.md) | Every real AI call leaves a real, standardized trace — including an honest look at what's still incomplete about it. | Operations |
+| 27 | [Metrics: Prometheus + Grafana](27-metrics-prometheus-grafana.md) | Make a number on a real dashboard move by exactly the amount you'd predict, right after causing exactly that many real events. | Operations |
 
-A few things that hold true across all 15:
+A few things that hold true across all 27:
 
 - Every command is copy-pasteable as-is from the repo root, in the same
   POSIX shell (Git Bash on Windows) used for the main setup.
@@ -43,6 +55,44 @@ A few things that hold true across all 15:
   fine; if it differs in *shape* (e.g. you get `Allow` where the doc says
   `Deny`), something in your setup is different from a fresh install and
   worth investigating before moving on.
-- None of these scenarios modify anything permanently except 13, 14, and 15
-  (kill-switch trips, a deliberately tampered audit object) — each of those
-  files tells you how to put things back.
+- None of these scenarios modify anything permanently except 13, 14, 15, 19,
+  24, and 25 (kill-switch trips, a deliberately tampered audit object) —
+  each of those files tells you how to put things back, and each one shown
+  here already was, live, before being written down. Scenarios 16, 18, 21,
+  and 23 also write real rows (a settled payment, real policy decisions) —
+  harmless and left in place, same as any other real invoice you submit
+  through the console.
+- Scenarios 15 and 25 use the `mc` (MinIO client) CLI. If you don't have it
+  installed on your host, every `mc ...` command in this doc can be run the
+  same way through a throwaway container instead, with no local install:
+  ```sh
+  docker run --rm --network custodian-net --entrypoint sh minio/mc:latest -c "
+    mc alias set local http://minio:9000 \"\$MINIO_ROOT_USER\" \"\$MINIO_ROOT_PASSWORD\" >/dev/null
+    mc <rest of the command here>
+  "
+  ```
+  (note the endpoint changes from `localhost:9000` to `minio:9000` — the
+  container reaches MinIO over the real Docker network, not your host's
+  published port).
+
+## Suggested order for a first walkthrough with students
+
+The table above is grouped by number, but if you're teaching this fresh,
+this grouping tells a better story — go top to bottom within each layer:
+
+1. **Start here:** 01 (happy path), then 02, 03 (Identity, Data basics)
+2. **Model governance:** 04, 05, 12, 26, 27 (a prompt earning production
+   status, cost caps, and the observability that watches it all)
+3. **Policy:** 06, 07, 23 (Cedar, then the temporal layer Cedar can't do)
+4. **The agent runtime, in the order a real invoice actually hits them:**
+   08 (guardrail) → 09 (tool allowlisting) → 11 (sandbox) → 16 (critic) →
+   17 (confidence gate) → 18 (dry-run) → 19 (settlement hold)
+5. **Data that grows smarter over time:** 21, 22
+6. **Identity's other half:** 20 (credentials expire, not just get checked)
+7. **Operations, the safety net under everything above:** 13, 14 (kill
+   switch), 15, 24, 25 (the audit log, from "detects tampering" to "detects
+   tampering it never got asked to check for")
+
+10 (A2A delegation) sits outside this flow deliberately — it's there to
+answer "why don't we also need this," not to demonstrate a control in
+active use.

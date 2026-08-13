@@ -336,6 +336,19 @@ unaffected - only Langfuse's Node/Prisma layer needs a manual nudge:
 sh infra/scripts/compose.sh up -d --force-recreate langfuse-web langfuse-worker
 ```
 
+**Step 3 (`compose.sh up ... om-ingestion ...`) fails with
+`ports are not available: exposing port TCP 127.0.0.1:8080 ... bind: An attempt
+was made to access a socket in a way forbidden by its access permissions`.**
+Found on a genuine from-scratch install: port 8080 is one of the most commonly
+already-claimed ports on a dev machine (other local tools, other projects,
+IDE proxies), and `om-ingestion` published straight to it. This is now fixed
+in `infra/compose/docker-compose.data.yml` - the host side publishes on 8087
+instead (the container's own port, and everything that talks to it over
+`custodian-net`, is unchanged). If you still see a port conflict on any
+service, find the culprit with
+`Get-NetTCPConnection -LocalPort <port> | Select OwningProcess` (PowerShell)
+and either stop it or remap the host side of that one `ports:` line.
+
 **A `/runs` request occasionally fails with HTTP 500 and
 `Tool call validation failed: ... attempted to call tool 'guardrailVerdict'
 which was not in request.tools`.** This is the Groq-hosted guardrail model
