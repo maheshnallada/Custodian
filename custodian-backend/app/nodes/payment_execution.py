@@ -2,6 +2,8 @@ import os
 import time
 import uuid
 
+import requests
+
 from .. import ledger_client
 from ..capability import require_capability
 from ..control_plane_client import heartbeat, kill_switch_status
@@ -70,7 +72,22 @@ def run(state: InvoiceRunState) -> InvoiceRunState:
         return state
     audit.append({"step": "settlement_hold_cleared"})
 
-    result = ledger_client.commit_payment(idempotency_key, f"Payment to {vendor}", "payment-execution", entries)
+    # The dry-run above only validates balances - it doesn't check for a
+    # duplicate idempotency_key, so a real duplicate (e.g. this exact
+    # invoice_id already settled once before) is only caught here, by the
+    # ledger's own real commit-time check. Surface that as a clean blocked
+    # result instead of letting the raw HTTP error crash the request -
+    # "already paid, refusing to pay twice" is an expected outcome, not a
+    # bug.
+    try:
+        result = ledger_client.commit_payment(idempotency_key, f"Payment to {vendor}", "payment-execution", entries)
+    except requests.exceptions.HTTPError as e:
+        if e.response is not None and e.response.status_code == 409:
+            state["payment"] = {"status": "blocked", "reason": f"duplicate payment: {e.response.json().get('detail', {}).get('message', 'idempotency_key already used')}"}
+            audit.append({"step": "ledger_commit_duplicate", "reason": state["payment"]["reason"]})
+            state["task_state"] = "blocked"
+            return state
+        raise
     audit.append({"step": "ledger_commit", "result": result})
 
     # Closes the vendor-history loop (Vendor Governance): only a genuinely

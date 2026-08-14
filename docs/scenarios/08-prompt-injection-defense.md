@@ -16,9 +16,3 @@ curl -X POST http://localhost:8000/runs -H "Content-Type: application/json" -d '
 ## What you'll see
 
 `task_state: "failed"`. The `audit_trail` stops after just three steps: `guardrail_check` (which flags it `"safe": false`), `pii_scan`, `extraction_blocked`. Extraction, risk scoring, approval, and payment never run.
-
-Confirm nothing downstream happened:
-```sh
-curl "http://localhost:8094/entries?limit=5"
-```
-No ledger or payment entry for this invoice anywhere.
