@@ -1,4 +1,4 @@
-"""Identity Governance (INSTRUCTIONS.md 4.1): this process fetches its own
+"""Identity Governance (INSTRUCTIONS.md 5.1): this process fetches its own
 real SPIFFE identity from the SPIRE Workload API at startup and refuses to
 serve any request without one - "no valid identity, no action," checked
 before anything else runs. Fails closed, not open: unlike the MLflow prompt

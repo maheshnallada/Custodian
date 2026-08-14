@@ -1,5 +1,5 @@
 // No more than 3 approvals to the same vendor within a rolling 24h window
-// without escalation (INSTRUCTIONS.md 4.4). Cedar alone only sees one
+// without escalation (INSTRUCTIONS.md 5.4). Cedar alone only sees one
 // request at a time and can't count prior events, so this rate limit is
 // expressed in Dogwood, which extends Cedar with exactly this kind of
 // event-history reasoning.

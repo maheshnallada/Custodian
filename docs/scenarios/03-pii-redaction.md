@@ -9,9 +9,7 @@
    curl -X POST http://localhost:8000/runs -H "Content-Type: application/json" -d '{
      "invoice_id": "scenario-03-pii-redaction",
      "ocr_text": "QUICKMART SUPPLIES\n88 Trade St\nDate: 2026-08-06\nTotal: 62.10\nRefund account: 4532015112830366 routing 021000021\nContact: Jane Smith jane.smith@example.com 555-987-6543",
-     "source": "manual",
-     "vendor_first_seen": false,
-     "vendor_payment_count": 10
+     "source": "manual"
    }'
    ```
 

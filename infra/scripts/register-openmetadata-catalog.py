@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Catalogs Custodian's three real data sources in OpenMetadata with a
-sensitivity tag, per Data Governance Ground Rule (INSTRUCTIONS.md 4.2):
+sensitivity tag, per Data Governance Ground Rule (INSTRUCTIONS.md 5.2):
 invoice inbox, vendor master, payment ledger. Uses PUT (createOrUpdate)
 throughout so this is safely re-runnable.
 """

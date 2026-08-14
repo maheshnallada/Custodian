@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""CI check run on every changed .cedar file (Ground Rule 4.4): rejects
+"""Manual validation, run by hand per the README (not wired into CI - see
+INSTRUCTIONS.md 5.4) against every .cedar file: rejects
 anything that fails real Cedar schema validation, anything with a fully
 unconstrained permit (no principal/action/resource restriction and no
 when/unless clause at all), and confirms the shipped policy set produces

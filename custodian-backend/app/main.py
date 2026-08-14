@@ -14,7 +14,7 @@ from .tracing import setup_tracing
 SANDBOX_RUNNER_URL = os.environ.get("SANDBOX_RUNNER_URL", "http://sandbox-runner:8000")
 UPLOAD_DIR = "/data/invoices/uploads"
 
-# No valid identity, no action (Identity Governance, INSTRUCTIONS.md 4.1):
+# No valid identity, no action (Identity Governance, INSTRUCTIONS.md 5.1):
 # module-level, not inside a startup hook, so the process never reaches a
 # state where it could serve a request without first proving who it is - a
 # failure here crashes the container instead of coming up falsely healthy.

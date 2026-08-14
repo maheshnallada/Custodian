@@ -26,8 +26,8 @@ something were wrong.
 | 06 | [Policy change accepted](06-policy-change-accepted.md) | The real policy rulebook (Cedar) passes a real validation check before it's trusted. | Policy |
 | 07 | [Policy change rejected](07-policy-change-rejected.md) | The same validator genuinely blocks a bad policy change — both an obvious mistake and a subtle one. | Policy |
 | 08 | [Prompt injection defense](08-prompt-injection-defense.md) | Hidden instructions stuffed into an invoice get caught before any AI agent acts on them. | Agent Runtime |
-| 09 | [Tool-poisoning defense](09-mcp-tool-poisoning-defense.md) | An AI agent can't use a tool it wasn't given permission to use — checked three independent ways. | Agent Runtime |
-| 10 | [Agent-to-agent delegation boundary](10-a2a-delegation-boundary.md) | When one AI agent asks a second one for a "second opinion," the second agent still can't do more than it's normally allowed to. | Agent Runtime |
+| 09 | [Tool-call authorization](09-tool-call-authorization.md) | An AI agent can't use a tool it wasn't given permission to use — checked two independent ways. | Agent Runtime |
+| 10 | [Cross-agent privilege boundary](10-cross-agent-privilege-boundary.md) | When one AI agent asks a second one for a "second opinion," the second agent still can't do more than it's normally allowed to. | Agent Runtime |
 | 11 | [Sandbox isolation](11-sandbox-isolation.md) | The container that reads scanned invoice images has no internet access, no admin rights, and can't write outside its scratch space. | Agent Runtime |
 | 12 | [Cost-cap enforcement](12-cost-cap-enforcement.md) | Each AI agent can only use the models it's allowed to, and can only spend up to its daily budget. | Model / Operations |
 | 13 | [Kill switch — manual trip](13-kill-switch-manual.md) | An operator can press a button that overrides everything else, immediately. | Operations |
@@ -85,14 +85,11 @@ this grouping tells a better story — go top to bottom within each layer:
    status, cost caps, and the observability that watches it all)
 3. **Policy:** 06, 07, 23 (Cedar, then the temporal layer Cedar can't do)
 4. **The agent runtime, in the order a real invoice actually hits them:**
-   08 (guardrail) → 09 (tool allowlisting) → 11 (sandbox) → 16 (critic) →
-   17 (confidence gate) → 18 (dry-run) → 19 (settlement hold)
+   08 (guardrail) → 09 (tool authorization) → 11 (sandbox) → 16 (critic) →
+   10 (the critic's own privilege stays boxed in) → 17 (confidence gate) →
+   18 (dry-run) → 19 (settlement hold)
 5. **Data that grows smarter over time:** 21, 22
 6. **Identity's other half:** 20 (credentials expire, not just get checked)
 7. **Operations, the safety net under everything above:** 13, 14 (kill
    switch), 15, 24, 25 (the audit log, from "detects tampering" to "detects
    tampering it never got asked to check for")
-
-10 (A2A delegation) sits outside this flow deliberately — it's there to
-answer "why don't we also need this," not to demonstrate a control in
-active use.
