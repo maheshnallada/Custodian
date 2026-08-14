@@ -5,23 +5,6 @@ auto-approve — it also has to be confident about that decision. Below a
 hard-coded threshold, a human gets pulled in regardless of what the decision
 itself was.
 
-## Background
-
-```python
-CONFIDENCE_THRESHOLD = 0.75
-...
-if decision.confidence < CONFIDENCE_THRESHOLD:
-    state["requires_human"] = True
-    audit.append({"step": "low_confidence_escalation", "confidence": decision.confidence,
-                   "threshold": CONFIDENCE_THRESHOLD})
-    state["task_state"] = "pending_human"
-    return state
-```
-(`custodian-backend/app/nodes/approval.py:49-55`) — this check runs *before*
-anything looks at what `decision.decision` actually says. A confidently wrong
-answer is a different problem from an unconfident one, and this only guards
-against the second kind.
-
 ## Steps — three real, live attempts to trigger it
 
 **Attempt 1 — ambiguous amount** (a known vendor, but the amount is ~3x its
@@ -73,18 +56,3 @@ facts, the amount still cleanly matched the vendor's history, so the
 Approval agent was still confident that "approve" was the right call despite
 the fuzziness. Only `decision.confidence` gates this code path — not
 `extraction.confidence`.
-
-## What this actually teaches
-
-Across three genuinely different kinds of ambiguity, the Approval model
-never produced a `decision.confidence` below 0.75 — it was always either
-confidently escalating or confidently approving, never genuinely unsure
-about the decision itself. That's a real, useful finding, not a shortcoming
-of the test: modern reasoning models tend to be well-calibrated deciders
-even when the underlying evidence is messy (attempt 3 shows the model *can*
-register uncertainty — just in the extraction-confidence field, not the
-decision-confidence field this particular gate reads). This threshold exists
-as a safety net for a failure mode we couldn't reproduce live in this
-session: a model that is itself unsure whether "approve" is right, not just
-unsure about the facts. Cheap to keep, rarely triggered — exactly the profile
-of a defense-in-depth control, same as scenario 16's critic check.
