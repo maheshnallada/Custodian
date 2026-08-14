@@ -36,9 +36,31 @@ curl http://localhost:8095/status
 Trigger A: `"global_stop": true` after the wait.
 Trigger B: `"paused_agents": ["denial-test-agent"]`.
 
-Reset afterward:
+Reset afterward — **each trigger needs its own reset call, matching its
+own `scope`/`target`; resetting `global` does not clear a paused agent, and
+vice versa**:
 ```sh
 curl -X POST http://localhost:8095/kill-switch/reset -H "Content-Type: application/json" -d '{"scope":"global","target":"*","reset_by":"cleanup"}'
+curl -X POST http://localhost:8095/kill-switch/reset -H "Content-Type: application/json" -d '{"scope":"agent","target":"denial-test-agent","reset_by":"cleanup"}'
 ```
+Confirm both are clear:
+```sh
+curl http://localhost:8095/status
+```
+Should show `"global_stop":false` and `"paused_agents":[]`.
 
-A third real trigger exists (missed heartbeat — an agent going silent mid-task) but is harder to demo with a single command since it needs an agent to actually stop responding.
+**If `paused_agents` keeps showing `denial-test-agent` again right after you
+reset it (Trigger B specifically):** this isn't the reset command failing —
+`_check_repeated_denials()` re-scans every `WATCHDOG_INTERVAL_SECONDS`
+(10s by default) and looks back over a **rolling 5-minute window**
+(`DENIAL_WINDOW_MINUTES`). If the real denial rows from your test are still
+inside that trailing 5 minutes, the very next watchdog tick will just see
+"3+ denials in the last 5 minutes" again and re-pause it immediately,
+undoing your reset within seconds. The fix isn't to keep re-running reset —
+it's to wait until **5 minutes have passed since the *last denial call*
+you made** (not 5 minutes since you reset). Once that window is genuinely
+quiet, one reset will hold permanently. Resetting early isn't wrong, it's
+just pointless until the underlying trigger condition itself has gone
+quiet.
+
+>A third real trigger exists (missed heartbeat — an agent going silent mid-task) but is harder to demo with a single command since it needs an agent to actually stop responding.
