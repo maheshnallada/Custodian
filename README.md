@@ -12,15 +12,6 @@ Data, Model, Policy, Agent Runtime, Operations). See
 [`INSTRUCTIONS.md`](INSTRUCTIONS.md) for the full specification this build
 satisfies.
 
-Nothing here is mocked. Every dataset is real (SROIE/CORD invoices,
-USAspending vendor/award data), every LLM call is a real request to OpenAI
-or Groq through a real LiteLLM gateway, the ledger is a real double-entry
-bookkeeping service, the Model Governance promotion gate has a real prompt
-version that genuinely passes and one that genuinely fails, policy
-enforcement genuinely denies real requests, and the audit log is a real
-SHA-256 hash chain backed by MinIO Object Lock.
-
-
 ## 1. Prerequisites
 
 - **Docker Desktop**, recent stable release, WSL2 backend on Windows.
@@ -69,112 +60,104 @@ GROQ_API_KEY=gsk_...
 already has a working value, or gets filled in automatically by a setup
 script later in §3.
 
-## 3. First-run sequence
-
-Run every command from the repo root, in order. `infra/scripts/compose.sh`
-is a shortcut that just runs `docker compose` with all six governance-layer
-files already included, so you don't have to type `-f file1 -f file2 ...`
-every time.
-
-Each step below says what the command actually does. Wait for a step to
-finish (and check `sh infra/scripts/compose.sh ps` shows `healthy`) before
-moving to the next one — a lot of steps depend on the one before it having
-really finished.
 
 ### Step 0 — one-time setup
-
-Do §2 first (create `.env`, add your two API keys). Then:
-
 ```sh
 docker network create custodian-net
 ```
-Creates the shared network all the containers talk to each other on.
+Creates a private virtual network inside Docker so all the Custodian containers can find and talk to each other by name 
+
+---
+
 
 ```sh
 sh infra/scripts/render-keycloak-realm.sh
 ```
-Keycloak (the login system) needs a config file with real passwords baked
-in. This script copies the template and fills in the real values from
-`.env`.
+Fills in the Keycloak login system's config file with real passwords from your .env, so Keycloak starts up already set up instead of empty.
+
+---
 
 ### Step 1 — Foundations (shared database + file storage)
 
 ```sh
 sh infra/scripts/compose.sh up -d postgres minio
 ```
-Starts the one shared database (Postgres) every service uses, and the
-shared file storage (MinIO) used for the audit log and a few other things.
-`-d` means "run in the background." Wait until both show `healthy`.
+
+Starts the shared database (Postgres) and file storage (MinIO) in the background
+
+---
 
 ### Step 2 — Identity (logins, secrets, service identities)
 
 ```sh
 sh infra/scripts/compose.sh up -d keycloak spire-server infisical-redis infisical
 ```
-Starts Keycloak (human logins), SPIRE (issues ID cards to services so they
-can prove who they are to each other), and Infisical (a vault that stores
-passwords so they're never hardcoded).
+
+Starts the login system (Keycloak), the identity-issuing service (SPIRE), and the secrets vault (Infisical) in the background.
+
+---
 
 ```sh
 sh infra/scripts/register-spire-entries.sh
 ```
-Tells SPIRE which 4 AI agents exist and how to recognize them.
+Registers the 4 AI agents (plus the backend itself) with SPIRE, so it knows how to recognize each one and issue it a real ID.
+
+---
 
 ```sh
 sh infra/scripts/setup-spire.sh
 sh infra/scripts/compose.sh up -d --force-recreate spire-agent
 ```
-SPIRE needs a one-time "join token" (like an invite code) before its agent
-can start. The first command generates one and saves it to `.env`; the
-second restarts the agent so it picks the token up.
+First command generates a one-time "invite code" (join token) SPIRE needs and saves it to .env; second command restarts the SPIRE agent so it picks up that token and gets its identity.
+
+---
+
 
 ```sh
 sh infra/scripts/bootstrap-infisical.sh
 python3 infra/scripts/provision-infisical-identities.py
 ```
-Together they: create the vault's admin account, create one login for each
-service, and store your real API keys and database passwords in the vault.
-`bootstrap-infisical.sh` always exchanges its one-shot bootstrap token for a
-real login session before finishing (the bootstrap token itself expires
-within seconds server-side, by design), so the login session handed to the
-second script is good for a long time — no rush between the two commands.
+First command creates the vault's admin account. Second command creates a login for each service and stores your real passwords/keys inside the vault — it'll print some values you need to copy into .env.
+
 **The second command prints values you need to copy into `.env`** —
 `INFISICAL_PROJECT_ID`, `PAYMENT_EXECUTION_CLIENT_ID`,
 `PAYMENT_EXECUTION_CLIENT_SECRET`. Paste them in now.
+
+---
 
 ### Step 3 — Data (real invoice + vendor datasets)
 
 ```sh
 sh infra/scripts/compose.sh up -d om-postgres om-elasticsearch om-migrate om-server om-ingestion presidio-analyzer presidio-anonymizer
 ```
-Starts OpenMetadata (a catalog that tags which data is sensitive) and
-Presidio (detects personal info like emails/phone numbers/account numbers).
+Starts the data catalog system (OpenMetadata, which tags sensitive data) and Presidio (which detects personal info like emails or account numbers) in the background.
+
+---
 
 ```sh
 sh infra/scripts/compose.sh up data-loader
 ```
-Downloads real invoice datasets (SROIE, CORD) and real U.S. government
-vendor-payment data, and loads them into the database. Takes a couple of
-minutes. It's normal to see one data-quality warning at the end — the real
-datasets aren't perfectly clean, and that's caught on purpose.
+
+Downloads real invoice data and real vendor/payment data from public sources(SROIE, CORD) and real U.S. government and loads them into the database — takes a couple minutes
+
+---
+
 
 ```sh
 python3 infra/scripts/register-openmetadata-catalog.py
 ```
-Tags the newly-loaded tables in the catalog as containing sensitive data.
+Marks the newly-loaded tables in the data catalog as "contains sensitive data," so the system knows to treat them carefully.
+
+---
 
 ### Step 4 — Model (the AI gateway + prompt quality gate)
 
 ```sh
 sh infra/scripts/compose.sh up -d litellm-redis litellm mlflow
 ```
-Starts LiteLLM (the single gateway every AI call goes through — no agent
-ever talks to OpenAI/Groq directly) and MLflow (tracks which prompt
-versions are good enough to use). LiteLLM runs a real database migration
-before it's ready to serve requests - a few seconds if it's run before on
-this Postgres, up to a couple of minutes the very first time against a
-genuinely fresh database. Wait for this to return before the next command
-rather than guessing how long to wait:
+
+Starts LiteLLM (the single gateway all AI calls go through) and MLflow (which tracks which prompt versions are good enough to use) in the background.
+
 ```sh
 curl http://localhost:4000/health/liveliness
 ```
@@ -184,175 +167,60 @@ again until you see a real reply.
 ```sh
 python3 infra/scripts/provision-litellm-keys.py
 ```
-Creates one API key per AI agent, each with its own spending limit and its
-own list of allowed models. **Copy the 4 printed `LITELLM_KEY_AGENT_*`
-lines into `.env`, and copy `LITELLM_KEY_AGENT_EXTRACTION`'s value again
-into `LITELLM_EXTRACTION_KEY`** — same key, used by two different things:
-the real Extraction agent inside `custodian-backend`, and the eval gate
-below (which grades the same extraction prompt against 60 real test
-invoices, so it authenticates as if it were that agent).
+
+Creates a separate AI-access key for each agent, each with its own spending limit — it'll print values you need to copy into .env
+
+---
+
 
 ```sh
 sh infra/scripts/compose.sh up deepeval-gate
 ```
-Runs a real test: grades two versions of the invoice-reading prompt
-against 60 real invoices with known correct answers. The good version
-passes and gets marked usable; the bad version fails and gets blocked.
-Takes a few minutes (real AI calls, rate-limited on purpose).
 
-**Run this before Step 6.** The real Extraction agent inside
-`custodian-backend` loads its actual prompt from MLflow's `production`-aliased
-version at container startup — the same version this step just promoted. If
-`custodian-backend` starts before this step has ever run (or MLflow is
-unreachable), it falls back to a bundled default prompt instead of failing,
-but you won't be running the version this gate actually vetted.
+Runs a real grading test on two versions of the invoice-reading prompt — the good one gets approved for use, the bad one gets blocked. Takes a few minutes.
+
+---
 
 ### Step 5 — Policy (check the rulebook is valid)
 
 ```sh
 python3 infra/scripts/validate-cedar-policies.py
 ```
-Checks the real approval rules in `policies/` are valid and produce the
-right decisions. Should print `ACCEPTED` and exit with no error.
+
+Checks that the real approval rulebook (Cedar policies) is written correctly and makes the right decisions — should print ACCEPTED with no errors.
+
+---
 
 ### Step 6 — Agent runtime + everything else
 
 ```sh
 sh infra/scripts/compose.sh up -d
 ```
-Starts everything else in one go: the AI agents themselves, the ledger,
-the policy checker, the audit log, the kill switch, the sandbox, the web
-console, and the dashboards. Compose figures out the right start order on
-its own.
+
+Starts everything else at once — the AI agents, the ledger, the policy checker, the audit log, the kill switch, the web console, and the dashboards.
+
+---
+
+
 
 ```sh
 docker build -t custodian-sandbox-ocr:latest custodian-sandbox-ocr/
 ```
-The one image `docker compose up` never builds on its own -
-`custodian-sandbox-runner` spawns it dynamically by name (it's not a
-compose service, since it needs to launch a fresh, isolated container per
-OCR call, not stay running). Without this, any invoice-image upload or the
-sandbox scenario below fails with `no such image`.
 
-**A note on the OCR sandbox:** when the system reads a scanned invoice image
-(an untrusted file from the outside world), that step runs inside
-`custodian-sandbox-ocr`, which is already locked down at the Docker level
-(no network, non-root, read-only filesystem, no Linux capabilities) *and*
-applies a second, independent, kernel-enforced wall on top via
-[Landlock](https://landlock.io) (through Microsoft's open-source
-`agt-sandbox` library) — restricting the actual OCR code to only the two
-file paths it needs, even ones Docker itself would otherwise allow. Same
-idea as a bank keeping cash in a vault *inside* an already-locked building.
-No setup needed here — Landlock is a plain Linux kernel feature the
-container applies to itself automatically, not a separate Docker runtime
-like some sandboxing tools (e.g. gVisor) require, so there's nothing to
-configure. See `docs/scenarios/11-sandbox-isolation.md` to verify it for
-real.
+Builds the locked-down sandbox image used to safely read scanned invoice images — without this, uploading an invoice photo won't work..
+
+---
 
 ### Confirm everything is up
 
 ```sh
 sh infra/scripts/compose.sh ps --format "table {{.Name}}\t{{.Status}}"
 ```
-Every service should show `healthy`, except `custodian-om-ingestion` and
-`custodian-spire-agent`, which don't have a healthcheck defined and should
-just show `Up`.
 
-Confirm the Extraction agent actually loaded the MLflow-promoted prompt
-(from Step 4), not its bundled fallback:
-```sh
-docker exec custodian-backend python3 -c "
-from app.nodes import extraction
-print('using MLflow-promoted prompt' if extraction.EXTRACTION_PROMPT != extraction._FALLBACK_PROMPT else 'FALLBACK - re-run Step 4, then restart custodian-backend')
-"
-```
+Lists every running container and its status, so you can check that everything shows healthy before moving on.
 
-## Troubleshooting
+---
 
-**The Policies page (`/policies`) is empty, or any service fails to start with
-`error while creating mount source path '/run/desktop/mnt/host/<drive>/...': mkdir ...: file exists`.**
-This is a Docker Desktop for Windows/WSL2 bug, not a bug in this project: the
-WSL2 VM's synthetic mount tree for your drive gets wedged at the drive-root
-level, blocking *every* bind mount under that drive (not just one folder) -
-you may see it on `custodian-console`'s `../../policies` mount, on
-`minio-init`, or on any other bind-mounted service. A plain `docker restart`
-or even `--force-recreate` will not fix it - it fails again immediately,
-identically, because the wedge is in Docker Desktop's VM, not the container.
-Fix:
-```sh
-wsl --shutdown
-```
-then reopen Docker Desktop, wait for it to report "running," and re-run
-```sh
-sh infra/scripts/compose.sh up -d
-```
-This stops every container in your Docker environment (not just this
-project's) while it restarts, so expect a brief full outage of anything
-else you have running in Docker.
+### Opening all the UI Components
 
-**After a `wsl --shutdown`, several services are "healthy" in `docker ps` but
-unreachable from your browser/`curl` on their published `localhost` port**
-(seen on `custodian-backend`, `litellm`, `mlflow`, `prometheus`, `grafana`,
-`minio`, `spire-server`, `custodian-ledger`, `policy-service`, `audit-log`,
-`control-plane`, `keycloak`, `infisical`, `presidio-analyzer`, `om-server` -
-essentially any service with a published host port can be affected). The
-container's own healthcheck runs *inside* the container's network namespace,
-so it stays green even though Docker Desktop's host-side port forwarding
-didn't come back cleanly. Confirm with a container that's internally fine but
-externally unreachable, then force-recreate it to make Docker Desktop rebind
-the port:
-```sh
-sh infra/scripts/compose.sh up -d --force-recreate <service-name>
-```
-If several services are affected, it's simplest to just recreate everything:
-```sh
-sh infra/scripts/compose.sh up -d --force-recreate
-```
-
-**`custodian-spire-agent` is crash-looping with
-`x509svid: could not verify leaf certificate: x509: certificate signed by
-unknown authority`.** The agent's persisted SVID/trust bundle no longer
-matches the server (common after the data volume is reset or the SVID's
-renewal window is missed). Re-attest with a fresh join token:
-```sh
-sh infra/scripts/compose.sh stop spire-agent
-docker rm custodian-spire-agent custodian-spire-agent-data-init
-docker volume rm custodian_spire-agent-data
-docker volume create custodian_spire-agent-data
-sh infra/scripts/setup-spire.sh
-sh infra/scripts/compose.sh up -d spire-agent-data-init
-sh infra/scripts/compose.sh up -d --force-recreate spire-agent
-```
-Confirm with `docker exec custodian-spire-agent /opt/spire/bin/spire-agent healthcheck -socketPath /run/spire/sockets/agent.sock`.
-
-**Traces stop appearing in Langfuse (`/api/public/v2/observations` returns
-nothing new) after you've force-recreated `postgres`.** `langfuse-web` and
-`langfuse-worker` hold a persistent database connection pool that doesn't
-survive `postgres` being recreated (you'll see `terminating connection due to
-administrator command` in `docker logs custodian-langfuse-web`). The Python
-services in this stack open a fresh connection per request so they're
-unaffected - only Langfuse's Node/Prisma layer needs a manual nudge:
-```sh
-sh infra/scripts/compose.sh up -d --force-recreate langfuse-web langfuse-worker
-```
-
-**Step 3 (`compose.sh up ... om-ingestion ...`) fails with
-`ports are not available: exposing port TCP 127.0.0.1:8080 ... bind: An attempt
-was made to access a socket in a way forbidden by its access permissions`.**
-Found on a genuine from-scratch install: port 8080 is one of the most commonly
-already-claimed ports on a dev machine (other local tools, other projects,
-IDE proxies), and `om-ingestion` published straight to it. This is now fixed
-in `infra/compose/docker-compose.data.yml` - the host side publishes on 8087
-instead (the container's own port, and everything that talks to it over
-`custodian-net`, is unchanged). If you still see a port conflict on any
-service, find the culprit with
-`Get-NetTCPConnection -LocalPort <port> | Select OwningProcess` (PowerShell)
-and either stop it or remap the host side of that one `ports:` line.
-
-**A `/runs` request occasionally fails with HTTP 500 and
-`Tool call validation failed: ... attempted to call tool 'guardrailVerdict'
-which was not in request.tools`.** This is the Groq-hosted guardrail model
-(`custodian-guardrail`, a small open-weight model) occasionally failing to
-format its own structured tool call correctly - a real reliability
-characteristic of that model, not a bug in this project. It's transient:
-simply retry the same request.
+**Refer to the CRDENTIALS.md for this**
