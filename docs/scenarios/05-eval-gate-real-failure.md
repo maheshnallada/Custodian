@@ -12,9 +12,3 @@ curl "http://localhost:5500/api/2.0/mlflow/model-versions/get?name=custodian-ext
 ## What you'll see
 
 `v2-candidate` is a deliberately vague prompt (`infra/deepeval/prompts/extraction_v2_candidate.txt` — no format rules, no field names). It scores **0.000** against the same 60 real records and gets tagged `gate_result: BLOCKED`.
-
-Confirm it never became the live version:
-```sh
-curl "http://localhost:5500/api/2.0/mlflow/registered-models/alias?name=custodian-extraction-prompt&alias=production"
-```
-Still points at version 1, never version 2.
