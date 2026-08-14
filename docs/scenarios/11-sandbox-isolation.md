@@ -44,9 +44,8 @@ inside the container, restricting the actual OCR subprocess to only the
 paths it's explicitly given - even paths Docker itself would otherwise
 allow.
 
-Prove it catches something Docker's flags alone would miss - writing to
-`/tmp`, which the container's own `--tmpfs` mount makes writable at the OS
-level, but which Landlock's ruleset never allowlisted:
+This launches the real OCR sandbox with everything locked down (no network, no root, no extra privileges) and tries to make it write a file to /tmp — a folder it's not supposed to be allowed to touch. It's testing whether the sandbox's Landlock protection actually blocks that write for real, or just claims to.
+
 ```sh
 docker run --rm --network none --tmpfs /tmp:size=16m --tmpfs /input:size=16m --tmpfs /scratch:size=16m \
   --user 10001:10001 --cap-drop=ALL --security-opt no-new-privileges \
@@ -71,7 +70,7 @@ denied: '/tmp/pwned.txt'` - Landlock refuses the write even though Docker's
 own container settings would have allowed it, proving this is a real,
 additional restriction, not just a restatement of what Docker already does.
 
-Unlike the gVisor approach this project used earlier, Landlock needs no
-host-level setup at all (no custom Docker runtime, no Docker Desktop
-config) - it's a plain Linux kernel feature a process applies to itself, so
-it works identically on every machine with no manual step.
+
+>The reason: --tmpfs /tmp:size=16m mounts /tmp with the same permissions a normal Linux /tmp has — world-writable (mode 1777, meaning literally any user, root or not, can write files there)
+
+> --read-only only locks down the container's own root filesystem (the OS files that came baked into the image).
