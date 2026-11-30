@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-ink-950: #060a14;
+  --color-ink-900: #0b1120;
+  --color-ink-850: #0f172a;
+  --color-ink-800: #141d33;
+  --color-ink-700: #1e2a45;
+}
+
+html { scroll-behavior: smooth; }
+body {
+  @apply bg-ink-950 text-slate-200 font-sans antialiased;
+}
+::selection { background: rgb(52 211 153 / 0.3); }
+
+@utility bg-grid {
+  background-image:
+    linear-gradient(to right, rgb(148 163 184 / 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(148 163 184 / 0.06) 1px, transparent 1px);
+  background-size: 44px 44px;
+}
+
+@utility text-gradient {
+  background: linear-gradient(100deg, #6ee7b7 0%, #38bdf8 55%, #a78bfa 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+@utility card {
+  @apply rounded-2xl border border-white/[0.07] bg-ink-900/70 backdrop-blur-sm;
+}
+
+@keyframes pulse-ring {
+  0% { box-shadow: 0 0 0 0 rgb(52 211 153 / 0.45); }
+  100% { box-shadow: 0 0 0 12px rgb(52 211 153 / 0); }
+}
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes flow {
+  to { stroke-dashoffset: -24; }
+}
+.animate-pulse-ring { animation: pulse-ring 1.4s ease-out infinite; }
+.animate-fade-up { animation: fade-up 0.45s ease-out both; }
+.animate-flow { stroke-dasharray: 6 6; animation: flow 1s linear infinite; }
