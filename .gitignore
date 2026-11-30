@@ -30,3 +30,6 @@ Thumbs.db
 .mlflow/
 mlruns/
 .scratch/
+
+# Showcase UI content modules (not a data directory)
+!custodian-showcase/src/data/
