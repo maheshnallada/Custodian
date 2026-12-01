@@ -1,16 +1,42 @@
-# Custodian
+# Custodian: Governed Multi-Agent Finance Operations
 
-**In one sentence:** a team of AI agents reads invoices, decides whether
-they look safe to pay, and pays the safe ones automatically — while a
-separate set of guardrails watches everything the agents do and can prove,
-after the fact, exactly what happened and why.
+Custodian is an AI-powered invoice processing platform that combines
+multi-agent automation with policy enforcement, human review, and auditable
+payment execution. It extracts invoice data, evaluates risk, routes approval
+decisions, and records eligible payments in an internal double-entry ledger.
+The ledger is a sandboxed settlement boundary, not a connection to a bank.
 
-More precisely: a governed multi-agent finance operations platform —
-autonomous invoice extraction, fraud/risk scoring, approval routing, and
-vendor payment execution, wrapped in six real governance layers (Identity,
-Data, Model, Policy, Agent Runtime, Operations). See
-[`INSTRUCTIONS.md`](INSTRUCTIONS.md) for the full specification this build
-satisfies.
+## Architecture
+
+The backend uses a checkpointed LangGraph workflow with extraction,
+risk-scoring, approval, and payment-execution nodes. Invoices requiring human
+review are paused and can be resumed after a decision. A separate set of
+services provides six governance layers:
+
+| Layer | Responsibilities |
+|---|---|
+| Identity | Keycloak authentication, SPIRE workload identity, and Infisical credential management |
+| Data | Data cataloging, PII detection and redaction, and data-quality checks |
+| Model | LiteLLM routing and budgets, structured outputs, and prompt evaluation |
+| Policy | Cedar authorization and a stateful vendor approval rate limit |
+| Agent runtime | Tool authorization, sandboxed OCR, independent critic review, and settlement safeguards |
+| Operations | Kill switch, hash-chained audit records, monitoring, and tracing |
+
+The live operator console is in [`custodian-console/`](custodian-console/).
+The standalone [`custodian-showcase/`](custodian-showcase/) provides a
+portfolio-oriented React interface with simulated data; it does not operate
+the backend or move funds.
+
+## Documentation
+
+- [Setup and access details](CREDENTIALS.md)
+- [Governance scenarios](docs/scenarios/README.md)
+- [Testing an invoice image](docs/testing-your-own-invoice.md)
+- [Project design and build specification](INSTRUCTIONS.md)
+- [Showcase setup and deployment](custodian-showcase/README.md)
+
+The instructions below start the live system locally. Model requests require
+provider credentials and may incur charges.
 
 ## 1. Prerequisites
 

@@ -17,17 +17,18 @@ The real operator console that talks to the live Docker stack lives in
 | `/governance` | Each governance layer with its controls and the scenarios that prove it |
 | `/demo` | Interactive pipeline simulator using the five real sample invoices |
 | `/console` | Operator dashboard: pipeline KPIs, approvals queue, ledger and LLM spend, Cedar policies, kill switch |
-| `/scenarios` | All 27 governance scenarios, filterable by layer, linked to their docs |
+| `/scenarios` | Governance scenarios, filterable by layer, with links to available documentation |
 
 ### What the demo shows
 
 - Guardrail blocks a prompt-injection invoice before any agent acts.
 - Presidio-style PII redaction of card, routing, name, email and phone.
-- Human-in-the-loop review where each approval attempt is evaluated against the
-  real Cedar rules (tier >= 2 above $5,000, two approvers for a first-seen vendor).
+- Simulated human-in-the-loop review illustrating the Cedar rules (tier >= 2
+  above $5,000, two approvers for a first-seen vendor). The demo does not call
+  the policy service.
 - Settlement hold with a kill switch that can cancel the payment mid-hold.
-- An audit trail hash-chained with real SHA-256 in the browser, using the same
-  scheme as `custodian-audit-log`, with a "tamper" button and chain verification.
+- An in-browser SHA-256 hash-chain illustration with a "tamper" button and
+  verification. This demonstration is separate from the live audit service.
 
 ## Run locally
 

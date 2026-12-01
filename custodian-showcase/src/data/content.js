@@ -8,7 +8,7 @@ export const PROJECT = {
   tagline: 'Governed multi-agent finance operations',
   oneLiner:
     'A team of AI agents reads invoices, decides whether they are safe to pay, and pays the safe ones automatically, while a separate set of guardrails watches every action and can prove afterwards exactly what happened and why.',
-  repo: 'https://github.com/data-guru0/Financial-Agent-with-AI-Governance',
+  repo: 'https://github.com/maheshnallada/custodian',
 }
 
 export const STATS = [
